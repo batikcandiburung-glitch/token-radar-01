@@ -103,6 +103,9 @@ export interface RadarRow {
   implied_value_usd: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  category_multiple: number;
+  farm_steps: string[];
+  is_watchlist: boolean;
 }
 
 export interface LiveRow {
@@ -122,6 +125,7 @@ export interface RadarData {
   model: ModelConstants;
   model_version: string;
   watchlist_size: number;
+  watchlist: string[];
   board_size: number;
   early_size: number;
   live_size: number;
@@ -432,7 +436,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
-export function radarRow(row: BoardRow): RadarRow {
+export function radarRow(row: BoardRow, watchlistSet: Set<string>): RadarRow {
   return {
     rank: row.rank,
     slug: row.slug,
@@ -447,13 +451,17 @@ export function radarRow(row: BoardRow): RadarRow {
     implied_value_usd: row.implied_value_usd,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    category_multiple: row.model.base_multiple,
+    farm_steps: row.farm_steps,
+    is_watchlist: watchlistSet.has(row.slug),
   };
 }
 
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
+  const watchlistSet = new Set(snapshot.watchlist);
+  const early = board.filter((r) => !watchlistSet.has(r.slug)).length;
   const { details } = computeCategoryMultipliers(snapshot.protocols);
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -462,10 +470,11 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model,
     model_version: MODEL_VERSION,
     watchlist_size: snapshot.watchlist.length,
+    watchlist: snapshot.watchlist,
     board_size: board.length,
     early_size: early,
     live_size: live.length,
-    rows: board.map(radarRow),
+    rows: board.map((r) => radarRow(r, watchlistSet)),
     live,
     category_multipliers: details,
   };
