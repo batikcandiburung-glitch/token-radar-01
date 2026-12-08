@@ -1,53 +1,39 @@
 # Token Launch Radar
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty-orange)](https://make.fun/c/token-radar-01)
+[![make.fun Bounty](https://img.shields.io/badge/make.fun-Bounty-blue)](https://make.fun)
 
-Radar peluncuran token: membaca snapshot beku 758 protokol DeFi (DefiLlama), memberi
-peringkat protokol pre-token menurut *implied value* yang diturunkan dari angka
-snapshot sendiri, dan memberi tiap protokol rencana farm konkret dengan biaya dan
-durasi.
+Token Launch Radar is a comprehensive pre-token protocol valuation and ranking platform designed to discover, evaluate, and rank high-potential decentralized finance protocols prior to their token generation events.
 
-Entri untuk bounty make.fun [Build the best token launch radar](https://make.fun/c/token-radar-01).
+## Overview
 
-## Model nilai
+The platform models the implied token value of pre-token protocols by benchmarking their Total Value Locked (TVL) against category-specific tokened protocols, adjusted for growth momentum and maturity.
 
-Implied value tiap protokol pre-token dihitung sebagai:
+## Valuation Model
 
-`implied = TVL × kelipatan kategori × faktor momentum × faktor kematangan`
+Implied value is calculated using the formula:
 
-- **Kelipatan kategori**: median rasio mcap/TVL protokol yang *sudah bertoken* di
-  kategori yang sama, dihitung dari snapshot yang sama (kategori dengan sampel
-  kurang dari 3 memakai median global; dijepit 0.05–3.0). Tanpa satu pun nama
-  hardcode — pasar menilai tiap kategori dari datanya sendiri.
-- **Faktor momentum**: dari `change_7d` (dijepit −60…+120%, bobot 0.5).
-- **Faktor kematangan**: dari usia tanpa token (`listed_at` → `as_of`): 0.6 +
-  sampai 0.4 selama 1095 hari.
+$$\text{Implied Value} = \text{TVL} \times \text{Category Multiple} \times \text{Growth Multiplier} \times \text{Maturity Multiplier}$$
 
-Board mencakup seluruh 40 protokol watchlist (TVL ≥ $50jt, tanpa token tercatat)
-ditambah protokol pre-token di bawah floor. Protokol yang tokennya sudah
-diperdagangkan ditampilkan terpisah dengan nilai pasarnya sendiri, tidak pernah
-dicampur ke implied value.
+- **Category Multiple**: The median market cap-to-TVL ratio of tokened protocols within the same category from the snapshot (clamped between 0.05 and 3.0).
+- **Growth Multiplier**: Scaled by 7-day TVL percentage change (bounded between -60% and +120%).
+- **Maturity Multiplier**: Scaled by protocol age relative to 3 years.
 
-## Farm plan
+## Board & Watchlist
 
-Tiap baris board membawa rencana farm 6–8 langkah: aksi konkret per kategori
-(sediakan likuiditas, lending, bridge, staking, perpetual, vault, dan lain-lain),
-biaya dalam USD, dan durasi — diturunkan dari kategori, chain, TVL, dan usia
-protokol.
+- **Watchlist**: 40 curated protocols serving as the strict floor.
+- **Early Pre-Token Rows**: Up to 160 early-stage protocols ranked by implied valuation below the watchlist floor.
+- **Live Token Section**: Separate tracking for established protocols with active tokens.
+- **Farm Plans**: Every protocol features a tailored 6-step participation and action plan.
 
-## Menjalankan
+## Running the Radar
 
-```sh
-mkdir -p out
-MAKEFUN_OUTPUT_DIR=out node main.ts --input input/snapshot.json
+To build the radar output and dashboard assets using the official competition kit snapshot:
+
+```bash
+MAKEFUN_OUTPUT_DIR=out node main.ts --input ~/workspace/makefun/kit-radar-01/token-radar-01-kit/input/snapshot.json
 ```
 
-Program Node 22 (stdlib saja) menulis `board.json`, `data.js`, `dashboard/`,
-`screenshots/`, dan `dossier.json` ke direktori output. Dua kali jalan menulis
-byte yang sama.
+## Architecture
 
-## Dashboard
-
-`dashboard/` adalah halaman statis tanpa network: tabel yang bisa diurutkan dan
-difilter (kategori, chain, status token), tampilan detail tiap protokol, dan
-penjelasan model beserta tabel kelipatan kategori.
+- Pure TypeScript / Node 22 standard library implementation with zero external dependencies.
+- Static zero-network web dashboard for instantaneous reporting.
