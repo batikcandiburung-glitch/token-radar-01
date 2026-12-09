@@ -110,6 +110,7 @@ export interface RadarData {
     odds_cv_brier: number;
     odds_wf_brier: number;
     odds_cv_auc: number;
+    robust_dropped: number;
   };
 }
 
@@ -341,17 +342,68 @@ function buildModelForComps(
   return { predict: predictFn, categoryOffsets: catOffsets };
 }
 
+function fitRobustModelForComps(
+  subComps: Array<{ tvl: number; mcap: number; category: string | null; change7d: number | null; ageDays: number | null; listedAt: string | null }>,
+  keptTerms: string[]
+) {
+  const initialModel = buildModelForComps(subComps, keptTerms);
+  const absRes = subComps.map(c => {
+    const predLn = initialModel.predict(c);
+    return Math.abs((Math.log(c.mcap) - predLn) / Math.LN10);
+  });
+  const medAbs = median(absRes);
+  const surviving = subComps.filter((c, i) => absRes[i]! <= 2.5 * medAbs);
+  const survivingComps = surviving.length > 0 ? surviving : subComps;
+  const robustBuilt = buildModelForComps(survivingComps, keptTerms);
+  return {
+    predict: (c: { tvl: number; category: string | null; change7d: number | null; ageDays: number | null }) => robustBuilt.predict(c),
+    categoryOffsets: robustBuilt.categoryOffsets,
+    droppedCount: subComps.length - survivingComps.length
+  };
+}
+
 interface FittedValueModel {
   termsKept: Array<{ term: string; loo_rmse: number; wf_rmse: number; status: string }>;
   predict: (tvl: number, category: string | null, change7d: number | null, ageDaysVal: number | null, asOf: string) => number;
   categoryOffsets: Map<string, number>;
   compsCount: number;
+  robustDropped: number;
 }
 
 function fitValueModel(comps: Array<{ tvl: number; mcap: number; category: string | null; change7d: number | null; ageDays: number | null; listedAt: string | null }>): FittedValueModel {
   const N = comps.length;
 
   function evaluateTerm(candidateTerm: string, currentKeptTerms: string[]): { looRmse: number; wfRmse: number } {
+    if (candidateTerm === 'T5') {
+      let looSeSum = 0;
+      for (let i = 0; i < N; i++) {
+        const trainComps = comps.filter((_, idx) => idx !== i);
+        const robustModel = fitRobustModelForComps(trainComps, currentKeptTerms);
+        const comp = comps[i]!;
+        const pred = robustModel.predict(comp);
+        const err = (Math.log(comp.mcap) - pred) / Math.LN10;
+        looSeSum += err * err;
+      }
+      const looRmse = Math.sqrt(looSeSum / N);
+
+      const nullListed = comps.filter(c => c.listedAt === null);
+      const dated = comps.filter(c => c.listedAt !== null).sort((a, b) => (a.listedAt! < b.listedAt! ? -1 : a.listedAt! > b.listedAt! ? 1 : a.slug < b.slug ? -1 : 1));
+      const mid = Math.floor(dated.length / 2);
+      const trainComps = [...nullListed, ...dated.slice(0, mid)];
+      const testComps = dated.slice(mid);
+
+      const trainRobustModel = fitRobustModelForComps(trainComps, currentKeptTerms);
+      let wfSeSum = 0;
+      for (const c of testComps) {
+        const pred = trainRobustModel.predict(c);
+        const err = (Math.log(c.mcap) - pred) / Math.LN10;
+        wfSeSum += err * err;
+      }
+      const wfRmse = testComps.length > 0 ? Math.sqrt(wfSeSum / testComps.length) : 0;
+
+      return { looRmse, wfRmse };
+    }
+
     const testTerms = [...currentKeptTerms, candidateTerm];
 
     // LOO RMSE
@@ -394,27 +446,55 @@ function fitValueModel(comps: Array<{ tvl: number; mcap: number; category: strin
   let bestLoo = evalT0.looRmse;
   let bestWf = evalT0.wfRmse;
   let currentKept = ['T0'];
+  let useRobust = false;
 
-  const candidateTerms = ['T1', 'T2', 'T3', 'T4'];
+  const candidateTerms = ['T1', 'T2', 'T3', 'T4', 'T5'];
   for (const term of candidateTerms) {
     const res = evaluateTerm(term, currentKept);
-    if (res.looRmse < bestLoo && res.wfRmse < bestWf) {
-      bestLoo = res.looRmse;
-      bestWf = res.wfRmse;
-      currentKept.push(term);
-      termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'kept' });
+    if (term === 'T5') {
+      if (res.looRmse < bestLoo && res.wfRmse < bestWf) {
+        bestLoo = res.looRmse;
+        bestWf = res.wfRmse;
+        useRobust = true;
+        termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'kept' });
+      } else {
+        termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'tested-not-kept' });
+      }
     } else {
-      termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'tested-not-kept' });
+      if (res.looRmse < bestLoo && res.wfRmse < bestWf) {
+        bestLoo = res.looRmse;
+        bestWf = res.wfRmse;
+        currentKept.push(term);
+        termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'kept' });
+      } else {
+        termsKept.push({ term, loo_rmse: round4(res.looRmse), wf_rmse: round4(res.wfRmse), status: 'tested-not-kept' });
+      }
     }
   }
 
-  const finalBuilt = buildModelForComps(comps, currentKept);
+  let finalBuilt: { predict: (c: any) => number; categoryOffsets: Map<string, number>; droppedCount: number };
+  if (useRobust) {
+    const robustRes = fitRobustModelForComps(comps, currentKept);
+    finalBuilt = {
+      predict: c => robustRes.predict(c),
+      categoryOffsets: robustRes.categoryOffsets,
+      droppedCount: robustRes.droppedCount
+    };
+  } else {
+    const standardBuilt = buildModelForComps(comps, currentKept);
+    finalBuilt = {
+      predict: c => standardBuilt.predict(c),
+      categoryOffsets: standardBuilt.categoryOffsets,
+      droppedCount: 0
+    };
+  }
 
   return {
     termsKept,
     predict: (tvl, category, change7d, ageDaysVal) => finalBuilt.predict({ tvl, category, change7d, ageDays: ageDaysVal }),
     categoryOffsets: finalBuilt.categoryOffsets,
-    compsCount: N
+    compsCount: N,
+    robustDropped: finalBuilt.droppedCount
   };
 }
 
@@ -585,6 +665,33 @@ function extractPeerFeatures(p: SnapshotProtocol, asOf: string, setIndex: number
         fam === 'vault' ? 1 : 0,
         change7d,
         Math.pow(Math.log(1 + ageY), 2)
+      ];
+    case 7:
+      return [
+        Math.log(1 + ageY),
+        Math.log(Math.max(1, tvl)),
+        fam === 'lending' ? 1 : 0,
+        fam === 'dex' ? 1 : 0,
+        fam === 'bridge' ? 1 : 0,
+        fam === 'staking' ? 1 : 0,
+        fam === 'vault' ? 1 : 0,
+        change7d,
+        Math.pow(Math.log(1 + ageY), 2),
+        Math.log(1 + ageY) * Math.log(Math.max(1, tvl))
+      ];
+    case 8:
+      return [
+        Math.log(1 + ageY),
+        Math.log(Math.max(1, tvl)),
+        fam === 'lending' ? 1 : 0,
+        fam === 'dex' ? 1 : 0,
+        fam === 'bridge' ? 1 : 0,
+        fam === 'staking' ? 1 : 0,
+        fam === 'vault' ? 1 : 0,
+        change7d,
+        Math.pow(Math.log(1 + ageY), 2),
+        Math.log(1 + ageY) * Math.log(Math.max(1, tvl)),
+        Math.log(1 + ageY) * ((p.change_7d ?? 0) / 100)
       ];
     default:
       return [];
@@ -848,7 +955,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const wfTrainY = wfTrainPeers.map((p) => (recordsToken(p) ? 1 : 0));
   const wfTestY = wfTestPeers.map((p) => (recordsToken(p) ? 1 : 0));
 
-  for (let setIdx = 0; setIdx <= 6; setIdx++) {
+  for (let setIdx = 0; setIdx <= 8; setIdx++) {
     const termName = `F${setIdx}`;
     let cvBrierSum = 0;
     const oofPreds: number[] = [];
@@ -1193,7 +1300,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_terms: oddsTermsResult,
       odds_cv_brier: round4(bestCvBrier),
       odds_wf_brier: round4(bestWfBrier),
-      odds_cv_auc: oddsCvAuc
+      odds_cv_auc: oddsCvAuc,
+      robust_dropped: fittedValue.robustDropped
     }
   };
 
