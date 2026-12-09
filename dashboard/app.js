@@ -593,9 +593,15 @@
       el('p', { class: 'sub', style: 'font-size: 12px;', text: "Gas at typical per-transaction fees on each protocol's cheapest chain (Solana $0.25, most L2s $0.50, Tron $1, Ethereum $3); hands-on: 45 min setup + exit, then 10 min/week." })
     );
 
+    var modelValSection = el('div', { style: 'margin-bottom: 32px;' },
+      el('h2', { style: 'font-family: var(--font-serif); font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 16px; text-transform: none;', text: 'Model & validation - every coefficient fitted on this snapshot, terms kept only if they lower the held-out error on both tests' }),
+      renderThreeModelPanels()
+    );
+
     // Board Table
     if (filteredList.length === 0) {
       return el('div', null,
+        modelValSection,
         controlsPanel,
         infoLine,
         el('div', { class: 'panel' }, el('div', { class: 'empty' },
@@ -705,7 +711,7 @@
       )
     );
 
-    return el('div', null, controlsPanel, infoLine, tableWrap);
+    return el('div', null, controlsPanel, infoLine, modelValSection, tableWrap);
   }
 
   // 6. LEDGER TAB
@@ -827,11 +833,10 @@
   }
 
   // 8. MODEL & VALIDATION TAB
-  function renderModelTab() {
+  function renderThreeModelPanels() {
     var rep = DATA.report || {};
     var valueTerms = rep.value_terms || [];
     var oddsTerms = rep.odds_terms || [];
-    var catEffects = DATA.category_effects || [];
 
     // Value terms table
     var vTbody = el('tbody');
@@ -855,6 +860,54 @@
       ));
     });
 
+    return el('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;' },
+      // Value model panel
+      el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+        el('h3', { style: 'margin-bottom: 8px;', text: 'Value model - terms added in order' }),
+        el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'The size curve is the signal; a term survives only if it lowers held-out miss on both folds.' }),
+        el('div', { class: 'table-wrap' },
+          el('table', null,
+            el('thead', null, el('tr', null, el('th', { text: 'Term' }), el('th', { text: 'LOO RMSE' }), el('th', { text: 'WF RMSE' }), el('th', { text: 'Status' }))),
+            vTbody
+          )
+        )
+      ),
+      // Token odds panel
+      el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+        el('h3', { style: 'margin-bottom: 8px;', text: 'Token odds - terms added in order' }),
+        el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Base rate: ' + (rep.base_rate !== undefined ? rep.base_rate : 'n/a') + ' | AUC: ' + (rep.odds_cv_auc !== undefined ? rep.odds_cv_auc : 'n/a') + '. Odds are peers record, not a forecast.' }),
+        el('div', { class: 'table-wrap' },
+          el('table', null,
+            el('thead', null, el('tr', null, el('th', { text: 'Term' }), el('th', { text: 'CV Brier' }), el('th', { text: 'WF Brier' }), el('th', { text: 'Status' }))),
+            oTbody
+          )
+        )
+      ),
+      // Range honesty panel
+      el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+        el('h3', { style: 'margin-bottom: 8px;', text: 'Range honesty' }),
+        el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Stated vs measured coverage for 50% and 80% bands, plus fitted typical miss.' }),
+        el('div', { style: 'display: grid; gap: 12px; font-size: 14px;' },
+          el('div', { style: 'display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px;' },
+            el('span', { class: 'sub', text: '50% Band Coverage' }),
+            el('b', { class: 'num', text: (rep.honesty_p50 !== undefined ? Math.round(rep.honesty_p50 * 100) : 0) + '%' })
+          ),
+          el('div', { style: 'display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px;' },
+            el('span', { class: 'sub', text: '80% Band Coverage' }),
+            el('b', { class: 'num', text: (rep.honesty_p80 !== undefined ? Math.round(rep.honesty_p80 * 100) : 0) + '%' })
+          ),
+          el('div', { style: 'display: flex; justify-content: space-between; padding-bottom: 8px;' },
+            el('span', { class: 'sub', text: 'Typical Miss Factor' }),
+            el('b', { class: 'num', text: 'x' + (rep.typical_miss !== undefined ? rep.typical_miss : 'n/a') })
+          )
+        )
+      )
+    );
+  }
+
+  function renderModelTab() {
+    var catEffects = DATA.category_effects || [];
+
     // Category effects table
     var cTbody = el('tbody');
     catEffects.forEach(function (ce) {
@@ -867,50 +920,7 @@
     });
 
     return el('div', { style: 'display: grid; gap: 32px;' },
-      // Three panels side by side
-      el('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;' },
-        // Value model panel
-        el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
-          el('h3', { style: 'margin-bottom: 8px;', text: 'Value model - terms added in order' }),
-          el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'The size curve is the signal; a term survives only if it lowers held-out miss on both folds.' }),
-          el('div', { class: 'table-wrap' },
-            el('table', null,
-              el('thead', null, el('tr', null, el('th', { text: 'Term' }), el('th', { text: 'LOO RMSE' }), el('th', { text: 'WF RMSE' }), el('th', { text: 'Status' }))),
-              vTbody
-            )
-          )
-        ),
-        // Token odds panel
-        el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
-          el('h3', { style: 'margin-bottom: 8px;', text: 'Token odds - terms added in order' }),
-          el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Base rate: ' + (rep.base_rate !== undefined ? rep.base_rate : 'n/a') + ' | AUC: ' + (rep.odds_cv_auc !== undefined ? rep.odds_cv_auc : 'n/a') + '. Odds are peers record, not a forecast.' }),
-          el('div', { class: 'table-wrap' },
-            el('table', null,
-              el('thead', null, el('tr', null, el('th', { text: 'Term' }), el('th', { text: 'CV Brier' }), el('th', { text: 'WF Brier' }), el('th', { text: 'Status' }))),
-              oTbody
-            )
-          )
-        ),
-        // Range honesty panel
-        el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
-          el('h3', { style: 'margin-bottom: 8px;', text: 'Range honesty' }),
-          el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Stated vs measured coverage for 50% and 80% bands, plus fitted typical miss.' }),
-          el('div', { style: 'display: grid; gap: 12px; font-size: 14px;' },
-            el('div', { style: 'display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px;' },
-              el('span', { class: 'sub', text: '50% Band Coverage' }),
-              el('b', { class: 'num', text: (rep.honesty_p50 !== undefined ? Math.round(rep.honesty_p50 * 100) : 0) + '%' })
-            ),
-            el('div', { style: 'display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px;' },
-              el('span', { class: 'sub', text: '80% Band Coverage' }),
-              el('b', { class: 'num', text: (rep.honesty_p80 !== undefined ? Math.round(rep.honesty_p80 * 100) : 0) + '%' })
-            ),
-            el('div', { style: 'display: flex; justify-content: space-between; padding-bottom: 8px;' },
-              el('span', { class: 'sub', text: 'Typical Miss Factor' }),
-              el('b', { class: 'num', text: 'x' + (rep.typical_miss !== undefined ? rep.typical_miss : 'n/a') })
-            )
-          )
-        )
-      ),
+      renderThreeModelPanels(),
       // Category Effects table below
       el('div', { class: 'panel', style: 'padding: 24px;' },
         el('h3', { style: 'margin-bottom: 8px;', text: 'Category effects' }),

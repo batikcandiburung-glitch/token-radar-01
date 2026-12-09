@@ -574,6 +574,18 @@ function extractPeerFeatures(p: SnapshotProtocol, asOf: string, setIndex: number
         change7d,
         Math.log(chainsCount)
       ];
+    case 6:
+      return [
+        Math.log(1 + ageY),
+        Math.log(Math.max(1, tvl)),
+        fam === 'lending' ? 1 : 0,
+        fam === 'dex' ? 1 : 0,
+        fam === 'bridge' ? 1 : 0,
+        fam === 'staking' ? 1 : 0,
+        fam === 'vault' ? 1 : 0,
+        change7d,
+        Math.pow(Math.log(1 + ageY), 2)
+      ];
     default:
       return [];
   }
@@ -836,7 +848,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const wfTrainY = wfTrainPeers.map((p) => (recordsToken(p) ? 1 : 0));
   const wfTestY = wfTestPeers.map((p) => (recordsToken(p) ? 1 : 0));
 
-  for (let setIdx = 0; setIdx <= 5; setIdx++) {
+  for (let setIdx = 0; setIdx <= 6; setIdx++) {
     const termName = `F${setIdx}`;
     let cvBrierSum = 0;
     const oofPreds: number[] = [];
