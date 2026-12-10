@@ -860,7 +860,62 @@
       ));
     });
 
-    return el('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;' },
+    var missSegs = rep.miss_segments || {};
+    var groups = [
+      { label: 'Category', list: missSegs.categories },
+      { label: 'TVL Band', list: missSegs.tvl_bands },
+      { label: 'Listing Age', list: missSegs.age_bands },
+      { label: 'Chain Count', list: missSegs.chain_counts }
+    ];
+
+    function getWorstSegment(segList) {
+      if (!segList || segList.length === 0) return null;
+      var worst = segList[0];
+      for (var i = 1; i < segList.length; i++) {
+        var s = segList[i];
+        if (s.median_miss > worst.median_miss) {
+          worst = s;
+        } else if (Math.abs(s.median_miss - worst.median_miss) < 1e-6) {
+          if ((s.share_se || 0) > (worst.share_se || 0)) {
+            worst = s;
+          }
+        }
+      }
+      return worst;
+    }
+
+    var worstRows = groups.map(function (g) {
+      var worst = getWorstSegment(g.list);
+      return {
+        groupLabel: g.label,
+        segment: worst ? worst.segment : 'n/a',
+        n: worst ? worst.n : 0,
+        medianMiss: worst ? ('x' + worst.median_miss) : 'n/a',
+        shareSe: worst ? ((worst.share_se * 100).toFixed(1) + '%') : 'n/a'
+      };
+    });
+
+    var segRowsNodes = worstRows.map(function (r) {
+      return el('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 8px; font-size: 14px;' },
+        el('div', null,
+          el('b', { text: r.segment }),
+          el('span', { class: 'sub', text: ' (' + r.groupLabel + ', n=' + r.n + ')' })
+        ),
+        el('div', { style: 'display: flex; gap: 16px;' },
+          el('span', { class: 'num', text: r.medianMiss }),
+          el('span', { class: 'num', text: r.shareSe })
+        )
+      );
+    });
+
+    var segValidationPanel = el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+      el('h3', { style: 'margin-bottom: 8px;', text: 'Segment validation miss' }),
+      el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Worst performing segment per group by median miss and error share.' }),
+      el('div', { style: 'display: grid; gap: 12px; margin-bottom: 12px;' }, segRowsNodes),
+      el('p', { class: 'sub', style: 'font-size: 12px; line-height: 1.5;', text: 'Miss terbesar ada di mana sinyal paling sedikit: TVL kecil, muda/tanpa tanggal, single-chain.' })
+    );
+
+    return el('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px;' },
       // Value model panel
       el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
         el('h3', { style: 'margin-bottom: 8px;', text: 'Value model - terms added in order' }),
@@ -901,7 +956,9 @@
             el('b', { class: 'num', text: 'x' + (rep.typical_miss !== undefined ? rep.typical_miss : 'n/a') })
           )
         )
-      )
+      ),
+      // Segment validation miss panel
+      segValidationPanel
     );
   }
 
