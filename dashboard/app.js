@@ -907,6 +907,8 @@
 
   function renderModelTab() {
     var catEffects = DATA.category_effects || [];
+    var rep = DATA.report || {};
+    var peerSets = rep.peer_sets || [];
 
     // Category effects table
     var cTbody = el('tbody');
@@ -919,8 +921,46 @@
       ));
     });
 
+    // Peer sets table
+    var pTbody = el('tbody');
+    peerSets.forEach(function (ps) {
+      pTbody.appendChild(el('tr', null,
+        el('td', null, el('b', { text: ps.variant })),
+        el('td', { class: 'num', text: String(ps.peers) }),
+        el('td', { class: 'num', text: (ps.base_rate * 100).toFixed(1) + '%' }),
+        el('td', { class: 'num', text: String(ps.cv_brier) }),
+        el('td', { class: 'num', text: String(ps.wf_brier) }),
+        el('td', { class: 'num', text: String(ps.auc) }),
+        el('td', null,
+          el('div', { style: 'display: flex; flex-direction: column; gap: 2px;' },
+            el('span', { style: 'color: ' + (ps.status === 'kept' ? 'var(--accent)' : ps.status === 'baseline' ? 'var(--ink)' : 'var(--muted)') + '; font-weight: 500;', text: ps.status }),
+            ps.note ? el('span', { class: 'sub', style: 'font-size: 11px;', text: ps.note }) : null
+          )
+        )
+      ));
+    });
+
     return el('div', { style: 'display: grid; gap: 32px;' },
       renderThreeModelPanels(),
+      // Peer sets panel
+      el('div', { class: 'panel', style: 'padding: 24px;' },
+        el('h3', { style: 'margin-bottom: 8px;', text: 'Peer-set construction variants' }),
+        el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Alternative peer definitions and outcomes evaluated via F0/F8 screening and full ladder.' }),
+        el('div', { class: 'table-wrap' },
+          el('table', null,
+            el('thead', null, el('tr', null,
+              el('th', { text: 'Variant' }),
+              el('th', { text: 'Peers' }),
+              el('th', { text: 'Base Rate' }),
+              el('th', { text: 'CV Brier' }),
+              el('th', { text: 'WF Brier' }),
+              el('th', { text: 'AUC' }),
+              el('th', { text: 'Status' })
+            )),
+            pTbody
+          )
+        )
+      ),
       // Category Effects table below
       el('div', { class: 'panel', style: 'padding: 24px;' },
         el('h3', { style: 'margin-bottom: 8px;', text: 'Category effects' }),
