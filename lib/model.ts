@@ -1174,63 +1174,92 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     { name: 'P4 (Age 90d + Priced)', ageThreshold: 90, includeOtherRegime: false, pricedOnly: true }
   ];
 
-  // 1. Evaluate Champion (full ladder F0..F8)
-  const champConfig = variantsConfig[0]!;
-  const champPeersData = getPeersForVariant(snapshot, asOf, champConfig);
-  const champPaired = champPeersData.peersRaw.map((p, idx) => ({ p, y: champPeersData.peerY[idx]! }));
-  champPaired.sort((a, b) => (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  const champSortedPeers = champPaired.map(i => i.p);
-  const champSortedPeerY = champPaired.map(i => i.y);
-  const champBaseRate = round4(champSortedPeerY.reduce((a, b) => a + b, 0) / Math.max(1, champSortedPeerY.length));
+  function evaluateVariantFullLadder(config: PeerVariantConfig) {
+    const pData = getPeersForVariant(snapshot, asOf, config);
+    const paired = pData.peersRaw.map((p, idx) => ({ p, y: pData.peerY[idx]! }));
+    paired.sort((a, b) => (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+    const sortedPeers = paired.map(i => i.p);
+    const sortedPeerY = paired.map(i => i.y);
+    const baseRate = round4(sortedPeerY.reduce((a, b) => a + b, 0) / Math.max(1, sortedPeerY.length));
+    const baselineBrier = baseRate * (1 - baseRate);
 
-  const champByDate = [...champPaired].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
-  const champMedianDate = champByDate[Math.floor(champByDate.length / 2)]?.p.listed_at ?? '';
-  const champWfTrain = champPaired.filter(i => i.p.listed_at! <= champMedianDate);
-  const champWfTest = champPaired.filter(i => i.p.listed_at! > champMedianDate);
+    const byDate = [...paired].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
+    const medianDate = byDate[Math.floor(byDate.length / 2)]?.p.listed_at ?? '';
+    const wfTrain = paired.filter(i => i.p.listed_at! <= medianDate);
+    const wfTest = paired.filter(i => i.p.listed_at! > medianDate);
 
-  const champOddsTerms: Array<{ term: string; cv_brier: number; wf_brier: number; status: string }> = [];
-  let champBestCv = Infinity;
-  let champBestWf = Infinity;
-  let champBestSetIndex = 0;
-  let champBestModel: LogitModel | null = null;
-  let champBestAuc = 0.5;
+    const oddsTerms: Array<{ term: string; cv_brier: number; wf_brier: number; status: string }> = [];
+    let bestCv = Infinity;
+    let bestWf = Infinity;
+    let bestSetIndex = 0;
+    let bestModel: LogitModel | null = null;
+    let bestAuc = 0.5;
 
-  for (let setIdx = 0; setIdx <= 8; setIdx++) {
-    const res = evaluateSingleSet(
-      champSortedPeers, champSortedPeerY,
-      champWfTrain.map(i => i.p), champWfTrain.map(i => i.y),
-      champWfTest.map(i => i.p), champWfTest.map(i => i.y),
-      asOf, setIdx
-    );
-    let status = 'tested-not-kept';
-    if (setIdx === 0 || (res.cvBrier < champBestCv && res.wfBrier < champBestWf)) {
-      champBestCv = res.cvBrier;
-      champBestWf = res.wfBrier;
-      champBestSetIndex = setIdx;
-      status = 'kept';
-      const fullX = champSortedPeers.map(p => extractPeerFeatures(p, asOf, setIdx));
-      champBestModel = trainLogisticRegression(fullX, champSortedPeerY);
-      champBestAuc = computeAUC(res.oofPreds, res.oofActuals);
+    for (let setIdx = 0; setIdx <= 8; setIdx++) {
+      const res = evaluateSingleSet(
+        sortedPeers, sortedPeerY,
+        wfTrain.map(i => i.p), wfTrain.map(i => i.y),
+        wfTest.map(i => i.p), wfTest.map(i => i.y),
+        asOf, setIdx
+      );
+      let status = 'tested-not-kept';
+      if (setIdx === 0 || (res.cvBrier < bestCv && res.wfBrier < bestWf)) {
+        bestCv = res.cvBrier;
+        bestWf = res.wfBrier;
+        bestSetIndex = setIdx;
+        status = 'kept';
+        const fullX = sortedPeers.map(p => extractPeerFeatures(p, asOf, setIdx));
+        bestModel = trainLogisticRegression(fullX, sortedPeerY);
+        bestAuc = computeAUC(res.oofPreds, res.oofActuals);
+      }
+      oddsTerms.push({
+        term: `F${setIdx}`,
+        cv_brier: round4(res.cvBrier),
+        wf_brier: round4(res.wfBrier),
+        status
+      });
     }
-    champOddsTerms.push({
-      term: `F${setIdx}`,
-      cv_brier: round4(res.cvBrier),
-      wf_brier: round4(res.wfBrier),
-      status
-    });
+
+    const skillScore = baselineBrier > 0 ? 1 - (bestCv / baselineBrier) : 0;
+
+    return {
+      config,
+      peersRaw: sortedPeers,
+      peerY: sortedPeerY,
+      baseRate,
+      baselineBrier,
+      bestCv,
+      bestWf,
+      bestAuc,
+      bestSetIndex,
+      bestModel: bestModel!,
+      oddsTerms,
+      skillScore
+    };
   }
 
-  // 2. Screening variants P1, P2, P3, P4 on F0 and F8
-  const variantResults: Array<{
+  // 1. Evaluate Champion (full ladder F0..F8)
+  const champResult = evaluateVariantFullLadder(variantsConfig[0]!);
+
+  // 2. Evaluate the 3 candidate variants (60d, 120d, P1) with full ladders
+  const candidateResults = [
+    evaluateVariantFullLadder(variantsConfig[1]!),
+    evaluateVariantFullLadder(variantsConfig[2]!),
+    evaluateVariantFullLadder(variantsConfig[3]!)
+  ];
+
+  // 3. Evaluate priced-only / other variants (P2, P3, P4) on F8
+  const otherVariantResults: Array<{
     config: PeerVariantConfig;
     peersRaw: SnapshotProtocol[];
     peerY: number[];
     baseRate: number;
-    f0: { cvBrier: number; wfBrier: number; auc: number; oofPreds: number[]; oofActuals: number[] };
-    f8: { cvBrier: number; wfBrier: number; auc: number; oofPreds: number[]; oofActuals: number[] };
+    f8Cv: number;
+    f8Wf: number;
+    f8Auc: number;
   }> = [];
 
-  for (let i = 1; i < variantsConfig.length; i++) {
+  for (let i = 4; i < variantsConfig.length; i++) {
     const vc = variantsConfig[i]!;
     const pData = getPeersForVariant(snapshot, asOf, vc);
     const paired = pData.peersRaw.map((p, idx) => ({ p, y: pData.peerY[idx]! }));
@@ -1244,12 +1273,6 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const wfTrain = paired.filter(item => item.p.listed_at! <= medDate);
     const wfTest = paired.filter(item => item.p.listed_at! > medDate);
 
-    const f0Res = evaluateSingleSet(
-      sortedPeers, sortedPeerY,
-      wfTrain.map(i => i.p), wfTrain.map(i => i.y),
-      wfTest.map(i => i.p), wfTest.map(i => i.y),
-      asOf, 0
-    );
     const f8Res = evaluateSingleSet(
       sortedPeers, sortedPeerY,
       wfTrain.map(i => i.p), wfTrain.map(i => i.y),
@@ -1257,78 +1280,41 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       asOf, 8
     );
 
-    variantResults.push({
+    otherVariantResults.push({
       config: vc,
       peersRaw: sortedPeers,
       peerY: sortedPeerY,
       baseRate: bRate,
-      f0: f0Res,
-      f8: f8Res
+      f8Cv: f8Res.cvBrier,
+      f8Wf: f8Res.wfBrier,
+      f8Auc: f8Res.auc
     });
   }
 
-  let bestVariantIdx = 0;
-  let bestScreeningScore = Infinity;
-  for (let i = 0; i < variantResults.length; i++) {
-    const vr = variantResults[i]!;
-    const score = vr.f8.cvBrier + vr.f8.wfBrier;
-    if (score < bestScreeningScore) {
-      bestScreeningScore = score;
-      bestVariantIdx = i;
-    }
+  // 4. Adoption Decision Rules
+  const qualifyingCandidates = candidateResults.filter(cand =>
+    cand.bestCv < champResult.bestCv &&
+    cand.bestWf < champResult.bestWf &&
+    cand.bestAuc >= champResult.bestAuc &&
+    cand.skillScore > champResult.skillScore
+  );
+
+  let adoptedCandidate: typeof candidateResults[number] | null = null;
+  if (qualifyingCandidates.length > 0) {
+    qualifyingCandidates.sort((a, b) => (a.bestCv + a.bestWf) - (b.bestCv + b.bestWf));
+    adoptedCandidate = qualifyingCandidates[0]!;
   }
 
-  const selectedVariant = variantResults[bestVariantIdx]!;
-
-  // 3. Full ladder F0..F8 for selected variant
-  const selPaired = selectedVariant.peersRaw.map((p, idx) => ({ p, y: selectedVariant.peerY[idx]! }));
-  const selByDate = [...selPaired].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
-  const selMedianDate = selByDate[Math.floor(selByDate.length / 2)]?.p.listed_at ?? '';
-  const selWfTrain = selPaired.filter(i => i.p.listed_at! <= selMedianDate);
-  const selWfTest = selPaired.filter(i => i.p.listed_at! > selMedianDate);
-
-  let selBestCv = Infinity;
-  let selBestWf = Infinity;
-  let selBestSetIndex = 0;
-  let selBestModel: LogitModel | null = null;
-  let selBestAuc = 0.5;
-  const selOddsTerms: Array<{ term: string; cv_brier: number; wf_brier: number; status: string }> = [];
-
-  for (let setIdx = 0; setIdx <= 8; setIdx++) {
-    const res = evaluateSingleSet(
-      selectedVariant.peersRaw, selectedVariant.peerY,
-      selWfTrain.map(i => i.p), selWfTrain.map(i => i.y),
-      selWfTest.map(i => i.p), selWfTest.map(i => i.y),
-      asOf, setIdx
-    );
-    let status = 'tested-not-kept';
-    if (setIdx === 0 || (res.cvBrier < selBestCv && res.wfBrier < selBestWf)) {
-      selBestCv = res.cvBrier;
-      selBestWf = res.wfBrier;
-      selBestSetIndex = setIdx;
-      status = 'kept';
-      const fullX = selectedVariant.peersRaw.map(p => extractPeerFeatures(p, asOf, setIdx));
-      selBestModel = trainLogisticRegression(fullX, selectedVariant.peerY);
-      selBestAuc = computeAUC(res.oofPreds, res.oofActuals);
-    }
-    selOddsTerms.push({
-      term: `F${setIdx}`,
-      cv_brier: round4(res.cvBrier),
-      wf_brier: round4(res.wfBrier),
-      status
-    });
-  }
-
-  // 4. Keep Rule & Peer Sets Summary (Champion v6.2 is retained as active baseline model)
-  let activePeersRaw = champSortedPeers;
-  let activePeerY = champSortedPeerY;
-  let activeBestModel = champBestModel!;
-  let activeBestSetIndex = champBestSetIndex;
-  let activeCvBrier = champBestCv;
-  let activeWfBrier = champBestWf;
-  let activeAuc = champBestAuc;
-  let activeBaseRate = champBaseRate;
-  let activeOddsTerms = champOddsTerms;
+  // Keep Rule & Peer Sets Summary
+  let activePeersRaw = champResult.peersRaw;
+  let activePeerY = champResult.peerY;
+  let activeBestModel = champResult.bestModel;
+  let activeBestSetIndex = champResult.bestSetIndex;
+  let activeCvBrier = champResult.bestCv;
+  let activeWfBrier = champResult.bestWf;
+  let activeAuc = champResult.bestAuc;
+  let activeBaseRate = champResult.baseRate;
+  let activeOddsTerms = champResult.oddsTerms;
 
   const notes = [
     'Valid, namun gain kecil; disimpan untuk eksperimen berikutnya',
@@ -1352,26 +1338,55 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   peerSetsSummary.push({
     variant: 'Champion (v6.2)',
-    peers: champSortedPeers.length,
-    base_rate: champBaseRate,
-    cv_brier: round4(champBestCv),
-    wf_brier: round4(champBestWf),
-    auc: round4(champBestAuc),
+    peers: champResult.peersRaw.length,
+    base_rate: champResult.baseRate,
+    cv_brier: round4(champResult.bestCv),
+    wf_brier: round4(champResult.bestWf),
+    auc: round4(champResult.bestAuc),
     status: 'baseline',
     note: 'Baseline odds model (v6.2)'
   });
 
-  for (let i = 0; i < variantResults.length; i++) {
-    const vr = variantResults[i]!;
+  for (let idx = 0; idx < candidateResults.length; idx++) {
+    const cand = candidateResults[idx]!;
+    let status = 'tested-not-kept';
+    let noteText = notes[idx]!;
+    if (adoptedCandidate && adoptedCandidate.config.name === cand.config.name) {
+      status = 'adopted';
+      activePeersRaw = cand.peersRaw;
+      activePeerY = cand.peerY;
+      activeBestModel = cand.bestModel;
+      activeBestSetIndex = cand.bestSetIndex;
+      activeCvBrier = cand.bestCv;
+      activeWfBrier = cand.bestWf;
+      activeAuc = cand.bestAuc;
+      activeBaseRate = cand.baseRate;
+      activeOddsTerms = cand.oddsTerms;
+      noteText = 'Adopting variant P1 (Age 90d): superior CV/WF Brier & skill score';
+    }
     peerSetsSummary.push({
-      variant: vr.config.name,
-      peers: vr.peersRaw.length,
-      base_rate: vr.baseRate,
-      cv_brier: round4(vr.f8.cvBrier),
-      wf_brier: round4(vr.f8.wfBrier),
-      auc: round4(vr.f8.auc),
+      variant: cand.config.name,
+      peers: cand.peersRaw.length,
+      base_rate: cand.baseRate,
+      cv_brier: round4(cand.bestCv),
+      wf_brier: round4(cand.bestWf),
+      auc: round4(cand.bestAuc),
+      status,
+      note: noteText
+    });
+  }
+
+  for (let idx = 0; idx < otherVariantResults.length; idx++) {
+    const ov = otherVariantResults[idx]!;
+    peerSetsSummary.push({
+      variant: ov.config.name,
+      peers: ov.peersRaw.length,
+      base_rate: ov.baseRate,
+      cv_brier: round4(ov.f8Cv),
+      wf_brier: round4(ov.f8Wf),
+      auc: round4(ov.f8Auc),
       status: 'tested-not-kept',
-      note: notes[i]!
+      note: notes[candidateResults.length + idx]!
     });
   }
 
