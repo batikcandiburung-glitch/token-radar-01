@@ -121,6 +121,12 @@ export interface RadarData {
       status: string;
       note: string;
     }>;
+    miss_segments?: {
+      categories: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
+      tvl_bands: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
+      age_bands: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
+      chain_counts: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
+    };
   };
 }
 
@@ -975,6 +981,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     .filter((p) => recordsToken(p) && (p.mcap_usd ?? 0) > 0 && p.tvl_usd > 0 && !isOtherRegimeCategory(p.category))
     .map((p) => ({
       slug: p.slug,
+      name: p.name,
+      chains: p.chains,
       tvl: p.tvl_usd,
       mcap: p.mcap_usd!,
       category: p.category,
@@ -985,16 +993,142 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const fittedValue = fitValueModel(compsRaw);
 
-  const compResidualsLog10: number[] = [];
-  let looSeComps = 0;
-  for (const comp of compsRaw) {
+  const compDiagnostics = compsRaw.map((comp) => {
     const trainComps = compsRaw.filter((c) => c.slug !== comp.slug);
     const subFit = fitValueModel(trainComps);
     const predLn = subFit.predict(comp.tvl, comp.category, comp.change7d, comp.ageDays, asOf);
     const errLog10 = (Math.log(comp.mcap) - predLn) / Math.LN10;
-    compResidualsLog10.push(errLog10);
-    looSeComps += errLog10 * errLog10;
+    const absErrLog10 = Math.abs(errLog10);
+    const direction = predLn > Math.log(comp.mcap) ? 'over' : 'under';
+    return {
+      comp,
+      predLn,
+      errLog10,
+      absErrLog10,
+      direction
+    };
+  });
+
+  const totalSqErr = compDiagnostics.reduce((sum, d) => sum + d.errLog10 * d.errLog10, 0);
+
+  function computeSegmentStats(items: typeof compDiagnostics, totalSqErr: number) {
+    const n = items.length;
+    if (n === 0) {
+      return {
+        n: 0,
+        median_miss: 0,
+        mean_abs_err: 0,
+        share_se: 0,
+        top_misses: []
+      };
+    }
+    const absErrs = items.map(i => i.absErrLog10);
+    const medAbsErr = median(absErrs);
+    const median_miss = round4(Math.pow(10, medAbsErr));
+    const mean_abs_err = round4(absErrs.reduce((a, b) => a + b, 0) / n);
+    const segSqErr = items.reduce((sum, i) => sum + i.errLog10 * i.errLog10, 0);
+    const share_se = totalSqErr > 0 ? round4(segSqErr / totalSqErr) : 0;
+
+    const sortedByAbs = [...items].sort((a, b) => b.absErrLog10 - a.absErrLog10);
+    const top_misses = sortedByAbs.slice(0, 5).map(i => ({
+      slug: i.comp.slug,
+      name: i.comp.name,
+      category: i.comp.category,
+      tvl_usd: i.comp.tvl,
+      mcap_usd: i.comp.mcap,
+      abs_err: round4(i.absErrLog10),
+      direction: i.direction
+    }));
+
+    return {
+      n,
+      median_miss,
+      mean_abs_err,
+      share_se,
+      top_misses
+    };
   }
+
+  // 1. Categories
+  const catMap = new Map<string, typeof compDiagnostics>();
+  for (const item of compDiagnostics) {
+    const cat = item.comp.category ?? 'Other';
+    const list = catMap.get(cat) ?? [];
+    list.push(item);
+    catMap.set(cat, list);
+  }
+  const catEntries = Array.from(catMap.entries()).map(([cat, items]) => ({
+    cat,
+    items,
+    count: items.length
+  })).sort((a, b) => b.count - a.count || a.cat.localeCompare(b.cat));
+
+  const topCats = catEntries.slice(0, 5);
+  const otherCatsItems = catEntries.slice(5).flatMap(e => e.items);
+
+  const categorySegments = topCats.map(e => ({
+    segment: e.cat,
+    ...computeSegmentStats(e.items, totalSqErr)
+  }));
+  if (otherCatsItems.length > 0 || catEntries.length > 5) {
+    categorySegments.push({
+      segment: 'Other',
+      ...computeSegmentStats(otherCatsItems, totalSqErr)
+    });
+  }
+
+  // 2. TVL Bands
+  const tvlBandsDefs = [
+    { name: '<25M', test: (tvl: number) => tvl < 25_000_000 },
+    { name: '25M–100M', test: (tvl: number) => tvl >= 25_000_000 && tvl < 100_000_000 },
+    { name: '100M–500M', test: (tvl: number) => tvl >= 100_000_000 && tvl < 500_000_000 },
+    { name: '>500M', test: (tvl: number) => tvl >= 500_000_000 }
+  ];
+  const tvlSegments = tvlBandsDefs.map(band => {
+    const items = compDiagnostics.filter(i => band.test(i.comp.tvl));
+    return {
+      segment: band.name,
+      ...computeSegmentStats(items, totalSqErr)
+    };
+  });
+
+  // 3. Age Bands
+  const ageBandsDefs = [
+    { name: '<1 year', test: (age: number | null) => age !== null && age < 365 },
+    { name: '1–2 years', test: (age: number | null) => age !== null && age >= 365 && age <= 730 },
+    { name: '>2 years', test: (age: number | null) => age !== null && age > 730 },
+    { name: 'No date', test: (age: number | null) => age === null }
+  ];
+  const ageSegments = ageBandsDefs.map(band => {
+    const items = compDiagnostics.filter(i => band.test(i.comp.ageDays));
+    return {
+      segment: band.name,
+      ...computeSegmentStats(items, totalSqErr)
+    };
+  });
+
+  // 4. Chain Counts
+  const chainCountsDefs = [
+    { name: '1 chain', test: (chains: string[]) => chains.length <= 1 },
+    { name: 'Multi-chain (>1)', test: (chains: string[]) => chains.length > 1 }
+  ];
+  const chainSegments = chainCountsDefs.map(band => {
+    const items = compDiagnostics.filter(i => band.test(i.comp.chains));
+    return {
+      segment: band.name,
+      ...computeSegmentStats(items, totalSqErr)
+    };
+  });
+
+  const missSegments = {
+    categories: categorySegments,
+    tvl_bands: tvlSegments,
+    age_bands: ageSegments,
+    chain_counts: chainSegments
+  };
+
+  const compResidualsLog10 = compDiagnostics.map(d => d.errLog10);
+  let looSeComps = compResidualsLog10.reduce((sum, r) => sum + r * r, 0);
   const finalKeptTerms = fittedValue.termsKept.map((t) => t.term);
   const looAbsErrorsLog10: number[] = [];
   for (const comp of compsRaw) {
@@ -1516,7 +1650,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_wf_brier: round4(activeWfBrier),
       odds_cv_auc: round4(activeAuc),
       robust_dropped: fittedValue.robustDropped,
-      peer_sets: peerSetsSummary
+      peer_sets: peerSetsSummary,
+      miss_segments: missSegments
     }
   };
 

@@ -909,6 +909,7 @@
     var catEffects = DATA.category_effects || [];
     var rep = DATA.report || {};
     var peerSets = rep.peer_sets || [];
+    var missSegs = rep.miss_segments || {};
 
     // Category effects table
     var cTbody = el('tbody');
@@ -939,6 +940,42 @@
         )
       ));
     });
+
+    function renderSegTable(title, subtitle, segList) {
+      var tbody = el('tbody');
+      if (segList) {
+        segList.forEach(function (s) {
+          var topStr = (s.top_misses || []).map(function (m) {
+            return m.name + ' (' + m.direction + ', ' + fmtUsd(m.tvl_usd) + ', err ' + m.abs_err.toFixed(2) + ')';
+          }).join('; ');
+          tbody.appendChild(el('tr', null,
+            el('td', null, el('b', { text: s.segment })),
+            el('td', { class: 'num', text: String(s.n) }),
+            el('td', { class: 'num', text: 'x' + s.median_miss }),
+            el('td', { class: 'num', text: String(s.mean_abs_err) }),
+            el('td', { class: 'num', text: (s.share_se * 100).toFixed(1) + '%' }),
+            el('td', null, el('span', { class: 'sub', style: 'font-size: 11px;', text: topStr || 'none' }))
+          ));
+        });
+      }
+      return el('div', { class: 'panel', style: 'padding: 24px;' },
+        el('h3', { style: 'margin-bottom: 8px;', text: title }),
+        el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: subtitle }),
+        el('div', { class: 'table-wrap' },
+          el('table', null,
+            el('thead', null, el('tr', null,
+              el('th', { text: 'Segment' }),
+              el('th', { text: 'Comps (n)' }),
+              el('th', { text: 'Median Miss' }),
+              el('th', { text: 'Mean Abs Err' }),
+              el('th', { text: 'Share of e²' }),
+              el('th', { text: 'Top Misses (max 5: name, direction, TVL, abs err)' })
+            )),
+            tbody
+          )
+        )
+      );
+    }
 
     return el('div', { style: 'display: grid; gap: 32px;' },
       renderThreeModelPanels(),
@@ -976,7 +1013,11 @@
             cTbody
           )
         )
-      )
+      ),
+      renderSegTable('Miss Diagnostics by Category', 'LOO error breakdown across protocol categories.', missSegs.categories),
+      renderSegTable('Miss Diagnostics by TVL Band', 'LOO error breakdown across TVL ranges.', missSegs.tvl_bands),
+      renderSegTable('Miss Diagnostics by Listing Age', 'LOO error breakdown across listing age tiers.', missSegs.age_bands),
+      renderSegTable('Miss Diagnostics by Chain Count', 'LOO error breakdown between single-chain and multi-chain protocols.', missSegs.chain_counts)
     );
   }
 
