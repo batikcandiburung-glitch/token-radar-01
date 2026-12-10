@@ -1166,6 +1166,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   const variantsConfig: PeerVariantConfig[] = [
     { name: 'Champion (v6.2)', ageThreshold: 180, includeOtherRegime: false, pricedOnly: false },
+    { name: 'Age 60d', ageThreshold: 60, includeOtherRegime: false, pricedOnly: false },
+    { name: 'Age 120d', ageThreshold: 120, includeOtherRegime: false, pricedOnly: false },
     { name: 'P1 (Age 90d)', ageThreshold: 90, includeOtherRegime: false, pricedOnly: false },
     { name: 'P2 (Priced only)', ageThreshold: 180, includeOtherRegime: false, pricedOnly: true },
     { name: 'P3 (All categories)', ageThreshold: 180, includeOtherRegime: true, pricedOnly: false },
@@ -1329,6 +1331,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   let activeOddsTerms = champOddsTerms;
 
   const notes = [
+    'Valid, namun gain kecil; disimpan untuk eksperimen berikutnya',
+    'Valid, namun gain kecil; disimpan untuk eksperimen berikutnya',
     'Valid, namun gain kecil (ΔCV -0.0039); disimpan untuk eksperimen berikutnya',
     'Brier tidak sebanding — base rate berbeda & AUC regresi',
     'Kedua Brier tidak lebih rendah & AUC regresi',
