@@ -623,95 +623,90 @@ function getCategoryFamily(cat: string | null): string {
   return 'other';
 }
 
-function extractPeerFeatures(p: SnapshotProtocol, asOf: string, setIndex: number): number[] {
-  const ageY = (ageDays(asOf, p.listed_at) ?? 0) / 365;
-  const tvl = p.tvl_usd;
-  const fam = getCategoryFamily(p.category);
-  const change7d = Math.max(-90, Math.min(300, p.change_7d ?? 0));
-  const chainsCount = Math.max(1, p.chains.length);
+function extractFeaturesForPeers(
+  peers: SnapshotProtocol[],
+  trainPeers: SnapshotProtocol[],
+  trainY: number[],
+  asOf: string,
+  setIndex: number
+): number[][] {
+  let catShrunkDevMap = new Map<string, number>();
+  if (setIndex === 10) {
+    const totalTrain = trainPeers.length;
+    const sumTrainY = trainY.reduce((a, b) => a + b, 0);
+    const overallBaseRate = totalTrain > 0 ? sumTrainY / totalTrain : 0.5;
 
-  switch (setIndex) {
-    case 0:
-      return [];
-    case 1:
-      return [Math.log(1 + ageY)];
-    case 2:
-      return [Math.log(1 + ageY), Math.log(Math.max(1, tvl))];
-    case 3:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0
-      ];
-    case 4:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0,
-        change7d
-      ];
-    case 5:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0,
-        change7d,
-        Math.log(chainsCount)
-      ];
-    case 6:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0,
-        change7d,
-        Math.pow(Math.log(1 + ageY), 2)
-      ];
-    case 7:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0,
-        change7d,
-        Math.pow(Math.log(1 + ageY), 2),
-        Math.log(1 + ageY) * Math.log(Math.max(1, tvl))
-      ];
-    case 8:
-      return [
-        Math.log(1 + ageY),
-        Math.log(Math.max(1, tvl)),
-        fam === 'lending' ? 1 : 0,
-        fam === 'dex' ? 1 : 0,
-        fam === 'bridge' ? 1 : 0,
-        fam === 'staking' ? 1 : 0,
-        fam === 'vault' ? 1 : 0,
-        change7d,
-        Math.pow(Math.log(1 + ageY), 2),
-        Math.log(1 + ageY) * Math.log(Math.max(1, tvl)),
-        Math.log(1 + ageY) * ((p.change_7d ?? 0) / 100)
-      ];
-    default:
-      return [];
+    const catMap = new Map<string, { count: number; sumY: number }>();
+    for (let i = 0; i < trainPeers.length; i++) {
+      const cat = trainPeers[i]!.category ?? 'Other';
+      const entry = catMap.get(cat) ?? { count: 0, sumY: 0 };
+      entry.count++;
+      entry.sumY += trainY[i]!;
+      catMap.set(cat, entry);
+    }
+    for (const [cat, entry] of catMap.entries()) {
+      const n_cat = entry.count;
+      const catBaseRate = entry.sumY / n_cat;
+      const rawDev = catBaseRate - overallBaseRate;
+      const shrunkDev = rawDev * (n_cat / (n_cat + 20));
+      catShrunkDevMap.set(cat, shrunkDev);
+    }
   }
+
+  return peers.map((p) => {
+    const ageY = (ageDays(asOf, p.listed_at) ?? 0) / 365;
+    const tvl = p.tvl_usd;
+    const fam = getCategoryFamily(p.category);
+    const change7d = Math.max(-90, Math.min(300, p.change_7d ?? 0));
+    const chainsCount = Math.max(1, p.chains.length);
+
+    const baseF8 = [
+      Math.log(1 + ageY),
+      Math.log(Math.max(1, tvl)),
+      fam === 'lending' ? 1 : 0,
+      fam === 'dex' ? 1 : 0,
+      fam === 'bridge' ? 1 : 0,
+      fam === 'staking' ? 1 : 0,
+      fam === 'vault' ? 1 : 0,
+      change7d,
+      Math.pow(Math.log(1 + ageY), 2),
+      Math.log(1 + ageY) * Math.log(Math.max(1, tvl)),
+      Math.log(1 + ageY) * ((p.change_7d ?? 0) / 100)
+    ];
+
+    switch (setIndex) {
+      case 0:
+        return [];
+      case 1:
+        return [baseF8[0]!];
+      case 2:
+        return [baseF8[0]!, baseF8[1]!];
+      case 3:
+        return [baseF8[0]!, baseF8[1]!, baseF8[2]!, baseF8[3]!, baseF8[4]!, baseF8[5]!, baseF8[6]!];
+      case 4:
+        return [baseF8[0]!, baseF8[1]!, baseF8[2]!, baseF8[3]!, baseF8[4]!, baseF8[5]!, baseF8[6]!, baseF8[7]!];
+      case 5:
+        return [baseF8[0]!, baseF8[1]!, baseF8[2]!, baseF8[3]!, baseF8[4]!, baseF8[5]!, baseF8[6]!, baseF8[7]!, Math.log(chainsCount)];
+      case 6:
+        return [baseF8[0]!, baseF8[1]!, baseF8[2]!, baseF8[3]!, baseF8[4]!, baseF8[5]!, baseF8[6]!, baseF8[7]!, baseF8[8]!];
+      case 7:
+        return [baseF8[0]!, baseF8[1]!, baseF8[2]!, baseF8[3]!, baseF8[4]!, baseF8[5]!, baseF8[6]!, baseF8[7]!, baseF8[8]!, baseF8[9]!];
+      case 8:
+        return baseF8;
+      case 9:
+        return [...baseF8, Math.log1p(p.chains.length)];
+      case 10:
+        const cat = p.category ?? 'Other';
+        const f10Val = catShrunkDevMap.get(cat) ?? 0;
+        return [...baseF8, Math.log1p(p.chains.length), f10Val];
+      default:
+        return baseF8;
+    }
+  });
+}
+
+function extractPeerFeatures(p: SnapshotProtocol, asOf: string, setIndex: number): number[] {
+  return extractFeaturesForPeers([p], [p], [0], asOf, setIndex)[0]!;
 }
 
 function computeAUC(preds: number[], actuals: number[]): number {
@@ -893,38 +888,40 @@ function evaluateSingleSet(
   const oofActuals: number[] = [];
 
   for (let fold = 0; fold < 10; fold++) {
-    const trainX: number[][] = [];
-    const trainYArr: number[] = [];
-    const testX: number[][] = [];
-    const testYArr: number[] = [];
+    const trainPeersFold: SnapshotProtocol[] = [];
+    const trainYFold: number[] = [];
+    const testPeersFold: SnapshotProtocol[] = [];
+    const testYFold: number[] = [];
 
     for (let i = 0; i < sortedPeers.length; i++) {
       const p = sortedPeers[i]!;
       const yVal = sortedPeerY[i]!;
-      const feats = extractPeerFeatures(p, asOf, setIdx);
       if (i % 10 === fold) {
-        testX.push(feats);
-        testYArr.push(yVal);
+        testPeersFold.push(p);
+        testYFold.push(yVal);
       } else {
-        trainX.push(feats);
-        trainYArr.push(yVal);
+        trainPeersFold.push(p);
+        trainYFold.push(yVal);
       }
     }
 
-    if (trainX.length === 0 || testX.length === 0) continue;
-    const model = trainLogisticRegression(trainX, trainYArr);
+    if (trainPeersFold.length === 0 || testPeersFold.length === 0) continue;
+    const trainX = extractFeaturesForPeers(trainPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
+    const testX = extractFeaturesForPeers(testPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
+
+    const model = trainLogisticRegression(trainX, trainYFold);
     for (let i = 0; i < testX.length; i++) {
       const pred = predictLogistic(model, testX[i]!);
       oofPreds.push(pred);
-      oofActuals.push(testYArr[i]!);
-      const diff = pred - testYArr[i]!;
+      oofActuals.push(testYFold[i]!);
+      const diff = pred - testYFold[i]!;
       cvBrierSum += diff * diff;
     }
   }
   const cvBrier = sortedPeers.length > 0 ? cvBrierSum / sortedPeers.length : 0;
 
-  const wfTrainX = wfTrainPeers.map((p) => extractPeerFeatures(p, asOf, setIdx));
-  const wfTestX = wfTestPeers.map((p) => extractPeerFeatures(p, asOf, setIdx));
+  const wfTrainX = extractFeaturesForPeers(wfTrainPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
+  const wfTestX = extractFeaturesForPeers(wfTestPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
   let wfBrier = 0;
   if (wfTrainX.length > 0 && wfTestX.length > 0) {
     const wfModel = trainLogisticRegression(wfTrainX, wfTrainY);
@@ -1195,7 +1192,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     let bestModel: LogitModel | null = null;
     let bestAuc = 0.5;
 
-    for (let setIdx = 0; setIdx <= 8; setIdx++) {
+    for (let setIdx = 0; setIdx <= 10; setIdx++) {
       const res = evaluateSingleSet(
         sortedPeers, sortedPeerY,
         wfTrain.map(i => i.p), wfTrain.map(i => i.y),
@@ -1208,7 +1205,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         bestWf = res.wfBrier;
         bestSetIndex = setIdx;
         status = 'kept';
-        const fullX = sortedPeers.map(p => extractPeerFeatures(p, asOf, setIdx));
+        const fullX = extractFeaturesForPeers(sortedPeers, sortedPeers, sortedPeerY, asOf, setIdx);
         bestModel = trainLogisticRegression(fullX, sortedPeerY);
         bestAuc = computeAUC(res.oofPreds, res.oofActuals);
       }
@@ -1238,7 +1235,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   }
 
-  // 1. Evaluate Champion (full ladder F0..F8)
+  // 1. Evaluate Champion (full ladder F0..F10)
   const champResult = evaluateVariantFullLadder(variantsConfig[0]!);
 
   // 2. Evaluate the 3 candidate variants (60d, 120d, P1) with full ladders
@@ -1317,12 +1314,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   let activeOddsTerms = champResult.oddsTerms;
 
   const notes = [
-    'Valid, namun gain kecil; disimpan untuk eksperimen berikutnya',
-    'Valid, namun gain kecil; disimpan untuk eksperimen berikutnya',
-    'Valid, namun gain kecil (ΔCV -0.0039); disimpan untuk eksperimen berikutnya',
-    'Brier tidak sebanding — base rate berbeda & AUC regresi',
-    'Kedua Brier tidak lebih rendah & AUC regresi',
-    'Brier tidak sebanding — base rate berbeda & AUC regresi'
+    'Valid, gain kecil; disimpan',
+    'Valid, gain kecil; disimpan',
+    'Valid, gain kecil; disimpan',
+    'Brier tidak sebanding & AUC regresi',
+    'Brier tidak lebih rendah & AUC regresi',
+    'Brier tidak sebanding & AUC regresi'
   ];
 
   const peerSetsSummary: Array<{
