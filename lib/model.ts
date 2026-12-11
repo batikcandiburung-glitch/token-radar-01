@@ -658,6 +658,8 @@ function extractFeaturesForPeers(
     const tvl = p.tvl_usd;
     const fam = getCategoryFamily(p.category);
     const change7d = Math.max(-90, Math.min(300, p.change_7d ?? 0));
+    const posChange = Math.max(0, change7d);
+    const negChange = Math.min(0, change7d);
     const chainsCount = Math.max(1, p.chains.length);
 
     const baseF8 = [
@@ -699,6 +701,52 @@ function extractFeaturesForPeers(
         const cat = p.category ?? 'Other';
         const f10Val = catShrunkDevMap.get(cat) ?? 0;
         return [...baseF8, Math.log1p(p.chains.length), f10Val];
+      case 11:
+        return [
+          baseF8[0]!,
+          baseF8[1]!,
+          baseF8[2]!,
+          baseF8[3]!,
+          baseF8[4]!,
+          baseF8[5]!,
+          baseF8[6]!,
+          posChange,
+          negChange,
+          baseF8[8]!,
+          baseF8[9]!,
+          baseF8[10]!
+        ];
+      case 12:
+        return [
+          baseF8[0]!,
+          baseF8[1]!,
+          baseF8[2]!,
+          baseF8[3]!,
+          baseF8[4]!,
+          baseF8[5]!,
+          baseF8[6]!,
+          baseF8[7]!,
+          baseF8[8]!,
+          baseF8[9]!,
+          baseF8[10]!,
+          Math.log(1 + ageY) * Math.log1p(p.chains.length)
+        ];
+      case 13:
+        return [
+          baseF8[0]!,
+          baseF8[1]!,
+          baseF8[2]!,
+          baseF8[3]!,
+          baseF8[4]!,
+          baseF8[5]!,
+          baseF8[6]!,
+          posChange,
+          negChange,
+          baseF8[8]!,
+          baseF8[9]!,
+          baseF8[10]!,
+          Math.log(1 + ageY) * Math.log1p(p.chains.length)
+        ];
       default:
         return baseF8;
     }
@@ -1192,25 +1240,40 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     let bestModel: LogitModel | null = null;
     let bestAuc = 0.5;
 
-    for (let setIdx = 0; setIdx <= 10; setIdx++) {
+    let champAuc = 0.5;
+
+    for (let setIdx = 0; setIdx <= 13; setIdx++) {
       const res = evaluateSingleSet(
         sortedPeers, sortedPeerY,
         wfTrain.map(i => i.p), wfTrain.map(i => i.y),
         wfTest.map(i => i.p), wfTest.map(i => i.y),
         asOf, setIdx
       );
+      const auc = computeAUC(res.oofPreds, res.oofActuals);
+      if (setIdx === 8) {
+        champAuc = auc;
+      }
       let status = 'tested-not-kept';
-      if (setIdx === 0 || (res.cvBrier < bestCv && res.wfBrier < bestWf)) {
+      const meetsCriteria = setIdx === 0 || (
+        res.cvBrier < bestCv &&
+        res.wfBrier < bestWf &&
+        (setIdx < 11 || auc >= champAuc)
+      );
+      if (meetsCriteria) {
         bestCv = res.cvBrier;
         bestWf = res.wfBrier;
         bestSetIndex = setIdx;
         status = 'kept';
         const fullX = extractFeaturesForPeers(sortedPeers, sortedPeers, sortedPeerY, asOf, setIdx);
         bestModel = trainLogisticRegression(fullX, sortedPeerY);
-        bestAuc = computeAUC(res.oofPreds, res.oofActuals);
+        bestAuc = auc;
       }
+      const termLabel = setIdx === 11 ? 'F11 (Asimetri Growth)'
+        : setIdx === 12 ? 'F12 (Interaksi Usia x Chain)'
+        : setIdx === 13 ? 'F13 (Gabungan F11+F12)'
+        : `F${setIdx}`;
       oddsTerms.push({
-        term: `F${setIdx}`,
+        term: termLabel,
         cv_brier: round4(res.cvBrier),
         wf_brier: round4(res.wfBrier),
         status
