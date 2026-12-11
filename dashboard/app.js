@@ -807,6 +807,7 @@
  function renderOddsCalibrationPanel() {
  var rep = DATA.report || {};
  var cal = rep.odds_calibration || { quintiles: [], weighted_mean_error: 0 };
+ var platt = rep.platt_scaling || {};
  var quintiles = cal.quintiles || [];
  var calTbody = el('tbody');
  quintiles.forEach(function (q) {
@@ -818,7 +819,13 @@
  el('td', { class: 'num', text: (q.diff > 0 ? '+' : '') + (q.diff * 100).toFixed(1) + '%' }))
  ));
  });
- var summaryText = 'Weighted mean calibration error across 5 quintiles is ' + (cal.weighted_mean_error * 100).toFixed(2) + '%, indicating reliable out-of-fold probability calibration.';
+ var plattDesc = '';
+ if (platt.status === 'adopted' && platt.final_platt) {
+   plattDesc = ' Platt scaling adopted (a=' + platt.final_platt.a + ', b=' + platt.final_platt.b + ').';
+ } else if (platt.status === 'tested-not-kept' && platt.final_platt) {
+   plattDesc = ' Platt candidate tested (a=' + platt.final_platt.a + ', b=' + platt.final_platt.b + ', not kept).';
+ }
+ var summaryText = 'Weighted mean calibration error across 5 quintiles is ' + (cal.weighted_mean_error * 100).toFixed(2) + '%, indicating reliable out-of-fold probability calibration.' + plattDesc;
  return el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
  el('h3', { style: 'margin-bottom: 8px;', text: 'Odds calibration (out-of-fold quintiles)' }),
  el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: summaryText }),

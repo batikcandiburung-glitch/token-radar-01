@@ -828,6 +828,183 @@ function computeOddsCalibration(preds: number[], actuals: number[]): { quintiles
   };
 }
 
+function fitPlattScaling(preds: number[], actuals: number[]): { a: number; b: number; model: LogitModel } {
+  const eps = 1e-7;
+  const logits = preds.map(p => {
+    const cp = Math.max(eps, Math.min(1 - eps, p));
+    return Math.log(cp / (1 - cp));
+  });
+  const XRaw = logits.map(z => [z]);
+  const model = trainLogisticRegression(XRaw, actuals, 2000, 0.1, 0.001);
+  const mean = model.means[0]!;
+  const std = model.stds[0]!;
+  const w0 = model.weights[0]!;
+  const w1 = model.weights[1]!;
+  const b = w1 / std;
+  const a = w0 - (w1 * mean) / std;
+  return { a, b, model };
+}
+
+function predictPlatt(model: LogitModel, p: number): number {
+  const eps = 1e-7;
+  const cp = Math.max(eps, Math.min(1 - eps, p));
+  const z = Math.log(cp / (1 - cp));
+  return predictLogistic(model, [z]);
+}
+
+function evaluatePlattNestedCV(
+  sortedPeers: SnapshotProtocol[],
+  sortedPeerY: number[],
+  wfTrainPeers: SnapshotProtocol[],
+  wfTrainY: number[],
+  wfTestPeers: SnapshotProtocol[],
+  wfTestY: number[],
+  asOf: string,
+  setIdx: number
+) {
+  let cvBrierSum = 0;
+  const oofPreds: number[] = [];
+  const oofActuals: number[] = [];
+  const oofCalPreds: number[] = [];
+  const foldPlattParams: Array<{ fold: number; a: number; b: number }> = [];
+
+  for (let fold = 0; fold < 10; fold++) {
+    const trainPeersFold: SnapshotProtocol[] = [];
+    const trainYFold: number[] = [];
+    const testPeersFold: SnapshotProtocol[] = [];
+    const testYFold: number[] = [];
+
+    for (let i = 0; i < sortedPeers.length; i++) {
+      const p = sortedPeers[i]!;
+      const yVal = sortedPeerY[i]!;
+      if (i % 10 === fold) {
+        testPeersFold.push(p);
+        testYFold.push(yVal);
+      } else {
+        trainPeersFold.push(p);
+        trainYFold.push(yVal);
+      }
+    }
+
+    if (trainPeersFold.length === 0 || testPeersFold.length === 0) continue;
+
+    const innerOofPreds: number[] = [];
+    const innerOofActuals: number[] = [];
+
+    for (let innerFold = 0; innerFold < 10; innerFold++) {
+      const iTrainPeers: SnapshotProtocol[] = [];
+      const iTrainY: number[] = [];
+      const iTestPeers: SnapshotProtocol[] = [];
+      const iTestY: number[] = [];
+
+      for (let i = 0; i < trainPeersFold.length; i++) {
+        const p = trainPeersFold[i]!;
+        const yVal = trainYFold[i]!;
+        if (i % 10 === innerFold) {
+          iTestPeers.push(p);
+          iTestY.push(yVal);
+        } else {
+          iTrainPeers.push(p);
+          iTrainY.push(yVal);
+        }
+      }
+
+      if (iTrainPeers.length === 0 || iTestPeers.length === 0) continue;
+      const iTrainX = extractFeaturesForPeers(iTrainPeers, iTrainPeers, iTrainY, asOf, setIdx);
+      const iTestX = extractFeaturesForPeers(iTestPeers, iTrainPeers, iTrainY, asOf, setIdx);
+      const iModel = trainLogisticRegression(iTrainX, iTrainY);
+      for (let i = 0; i < iTestX.length; i++) {
+        innerOofPreds.push(predictLogistic(iModel, iTestX[i]!));
+        innerOofActuals.push(iTestY[i]!);
+      }
+    }
+
+    const plattModel = fitPlattScaling(innerOofPreds, innerOofActuals);
+    foldPlattParams.push({ fold, a: round4(plattModel.a), b: round4(plattModel.b) });
+
+    const trainX = extractFeaturesForPeers(trainPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
+    const testX = extractFeaturesForPeers(testPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
+    const outerModel = trainLogisticRegression(trainX, trainYFold);
+
+    for (let i = 0; i < testX.length; i++) {
+      const rawPred = predictLogistic(outerModel, testX[i]!);
+      const calPred = predictPlatt(plattModel.model, rawPred);
+      oofPreds.push(rawPred);
+      oofActuals.push(testYFold[i]!);
+      oofCalPreds.push(calPred);
+      const diff = calPred - testYFold[i]!;
+      cvBrierSum += diff * diff;
+    }
+  }
+
+  const cvBrier = sortedPeers.length > 0 ? cvBrierSum / sortedPeers.length : 0;
+  const calResult = computeOddsCalibration(oofCalPreds, oofActuals);
+
+  const wfInnerOofPreds: number[] = [];
+  const wfInnerOofActuals: number[] = [];
+  for (let innerFold = 0; innerFold < 10; innerFold++) {
+    const iTrainPeers: SnapshotProtocol[] = [];
+    const iTrainY: number[] = [];
+    const iTestPeers: SnapshotProtocol[] = [];
+    const iTestY: number[] = [];
+    for (let i = 0; i < wfTrainPeers.length; i++) {
+      const p = wfTrainPeers[i]!;
+      const yVal = wfTrainY[i]!;
+      if (i % 10 === innerFold) {
+        iTestPeers.push(p);
+        iTestY.push(yVal);
+      } else {
+        iTrainPeers.push(p);
+        iTrainY.push(yVal);
+      }
+    }
+    if (iTrainPeers.length === 0 || iTestPeers.length === 0) continue;
+    const iTrainX = extractFeaturesForPeers(iTrainPeers, iTrainPeers, iTrainY, asOf, setIdx);
+    const iTestX = extractFeaturesForPeers(iTestPeers, iTrainPeers, iTrainY, asOf, setIdx);
+    const iModel = trainLogisticRegression(iTrainX, iTrainY);
+    for (let i = 0; i < iTestX.length; i++) {
+      wfInnerOofPreds.push(predictLogistic(iModel, iTestX[i]!));
+      wfInnerOofActuals.push(iTestY[i]!);
+    }
+  }
+  const wfPlattModel = fitPlattScaling(wfInnerOofPreds, wfInnerOofActuals);
+
+  const wfTrainX = extractFeaturesForPeers(wfTrainPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
+  const wfTestX = extractFeaturesForPeers(wfTestPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
+  let wfBrier = 0;
+  if (wfTrainX.length > 0 && wfTestX.length > 0) {
+    const wfModel = trainLogisticRegression(wfTrainX, wfTrainY);
+    let wfSe = 0;
+    for (let i = 0; i < wfTestX.length; i++) {
+      const rawPred = predictLogistic(wfModel, wfTestX[i]!);
+      const calPred = predictPlatt(wfPlattModel.model, rawPred);
+      const diff = calPred - wfTestY[i]!;
+      wfSe += diff * diff;
+    }
+    wfBrier = wfSe / wfTestX.length;
+  }
+
+  const auc = computeAUC(oofPreds, oofActuals);
+
+  return {
+    cv_brier: round4(cvBrier),
+    cvBrier: round4(cvBrier),
+    wf_brier: round4(wfBrier),
+    wfBrier: round4(wfBrier),
+    auc: round4(auc),
+    calibration_error: calResult.weighted_mean_error,
+    calibrationError: calResult.weighted_mean_error,
+    calibration_quintiles: calResult.quintiles,
+    calibrationQuintiles: calResult.quintiles,
+    fold_params: foldPlattParams,
+    foldPlattParams,
+    final_platt: { a: round4(wfPlattModel.a), b: round4(wfPlattModel.b) },
+    finalPlatt: { a: round4(wfPlattModel.a), b: round4(wfPlattModel.b) },
+    all_b_valid: foldPlattParams.every(fp => fp.b > 0) && wfPlattModel.b > 0,
+    allBValid: foldPlattParams.every(fp => fp.b > 0) && wfPlattModel.b > 0
+  };
+}
+
 function mulberry32(seed: number) {
   let t = seed >>> 0;
   return function() {
@@ -1530,6 +1707,29 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   }
   const oddsCvAuc = round4(computeAUC(finalOofPreds, finalOofActuals));
 
+  const byDateActive = [...activePeersRaw].map((p, idx) => ({ p, y: activePeerY[idx]! })).sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
+  const medDateActive = byDateActive[Math.floor(byDateActive.length / 2)]?.p.listed_at ?? '';
+  const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
+  const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
+
+  const plattEval = evaluatePlattNestedCV(
+    activePeersRaw, activePeerY,
+    wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+    wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+    asOf, activeBestSetIndex
+  );
+
+  const champCalBefore = computeOddsCalibration(finalOofPreds, finalOofActuals);
+  const plattAdopted = plattEval.cv_brier < activeCvBrier && plattEval.wf_brier < activeWfBrier && plattEval.calibrationError < champCalBefore.weighted_mean_error && plattEval.all_b_valid;
+
+  const finalPlattFit = fitPlattScaling(finalOofPreds, finalOofActuals);
+  let finalOofForOdds = finalOofPreds;
+  let finalOofForCal = finalOofPreds;
+  if (plattAdopted) {
+    // Fit final Platt on all OOF predictions
+    finalOofForCal = finalOofPreds.map(p => predictPlatt(finalPlattFit.model, p));
+  }
+
   const rankedItems = categorized.filter((item) => ['ranked-watchlist', 'ranked-offlist', 'ranked-early'].includes(item.group));
 
   const evaluatedRows = rankedItems.map((item) => {
@@ -1541,6 +1741,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const peerFeats = extractPeerFeatures(p, asOf, activeBestSetIndex);
     let rawOdds = predictLogistic(activeBestModel, peerFeats);
     let odds = Math.max(0.01, Math.min(0.97, rawOdds));
+    if (plattAdopted) {
+      const finalPlattFit = fitPlattScaling(finalOofPreds, finalOofActuals);
+      odds = Math.max(0.01, Math.min(0.97, predictPlatt(finalPlattFit.model, odds)));
+    }
 
     if (item.group === 'ranked-offlist') {
       odds = Math.max(0.01, Math.min(0.97, odds * 0.85));
@@ -1782,7 +1986,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
       miss_segments: missSegments,
-      odds_calibration: computeOddsCalibration(finalOofPreds, finalOofActuals)
+      odds_calibration: computeOddsCalibration(finalOofForCal, finalOofActuals),
+      platt_scaling: {
+        status: plattAdopted ? 'adopted' : 'tested-not-kept',
+        cv_brier: plattEval.cv_brier,
+        wf_brier: plattEval.wf_brier,
+        calibration_error: plattEval.calibrationError,
+        fold_params: plattEval.foldPlattParams,
+        final_platt: plattAdopted ? { a: round4(finalPlattFit.a), b: round4(finalPlattFit.b) } : plattEval.final_platt,
+        note: plattAdopted ? 'Adopting Platt scaling: improved CV/WF Brier and calibration error' : 'Tested-not-kept: does not simultaneously improve CV Brier, WF Brier, and calibration error'
+      }
     }
   };
 
