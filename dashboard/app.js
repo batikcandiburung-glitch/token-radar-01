@@ -816,7 +816,7 @@
  el('td', { class: 'num', text: String(q.n) }),
  el('td', { class: 'num', text: (q.mean_pred * 100).toFixed(1) + '%' }),
  el('td', { class: 'num', text: (q.realized * 100).toFixed(1) + '%' }),
- el('td', { class: 'num', text: (q.diff > 0 ? '+' : '') + (q.diff * 100).toFixed(1) + '%' }))
+ el('td', { class: 'num', text: (q.diff > 0 ? '+' : '') + (q.diff * 100).toFixed(1) + '%' })
  ));
  });
  var plattDesc = '';
