@@ -777,6 +777,57 @@ function computeAUC(preds: number[], actuals: number[]): number {
   return u / (positives * negatives);
 }
 
+interface CalibrationQuintile {
+  quintile: string;
+  n: number;
+  mean_pred: number;
+  realized: number;
+  diff: number;
+}
+
+function computeOddsCalibration(preds: number[], actuals: number[]): { quintiles: CalibrationQuintile[]; weighted_mean_error: number } {
+  const n = preds.length;
+  if (n === 0) {
+    return { quintiles: [], weighted_mean_error: 0 };
+  }
+  const pairs = preds.map((p, i) => ({ p, y: actuals[i]! }));
+  pairs.sort((a, b) => a.p - b.p);
+
+  const quintiles: CalibrationQuintile[] = [];
+  let totalWeightedAbsErr = 0;
+
+  for (let q = 0; q < 5; q++) {
+    const start = Math.floor((q * n) / 5);
+    const end = Math.floor(((q + 1) * n) / 5);
+    const chunk = pairs.slice(start, end);
+    const qn = chunk.length;
+    if (qn === 0) {
+      quintiles.push({ quintile: `Q${q + 1}`, n: 0, mean_pred: 0, realized: 0, diff: 0 });
+      continue;
+    }
+    const sumPred = chunk.reduce((acc, item) => acc + item.p, 0);
+    const sumActual = chunk.reduce((acc, item) => acc + item.y, 0);
+    const meanPred = round4(sumPred / qn);
+    const realized = round4(sumActual / qn);
+    const diff = round4(realized - meanPred);
+
+    totalWeightedAbsErr += (qn / n) * Math.abs(diff);
+
+    quintiles.push({
+      quintile: `Q${q + 1}`,
+      n: qn,
+      mean_pred: meanPred,
+      realized,
+      diff
+    });
+  }
+
+  return {
+    quintiles,
+    weighted_mean_error: round4(totalWeightedAbsErr)
+  };
+}
+
 function mulberry32(seed: number) {
   let t = seed >>> 0;
   return function() {
@@ -1730,7 +1781,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_cv_auc: round4(activeAuc),
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
-      miss_segments: missSegments
+      miss_segments: missSegments,
+      odds_calibration: computeOddsCalibration(finalOofPreds, finalOofActuals)
     }
   };
 

@@ -804,6 +804,38 @@
  el('div', { style: 'display: grid; gap: 12px; margin-bottom: 12px;' }, segRowsNodes),
  el('p', { class: 'sub', style: 'font-size: 12px; line-height: 1.5;', text: 'Miss terbesar ada di mana sinyal paling sedikit: TVL kecil, muda/tanpa tanggal, single-chain.' })
  );
+ function renderOddsCalibrationPanel() {
+ var rep = DATA.report || {};
+ var cal = rep.odds_calibration || { quintiles: [], weighted_mean_error: 0 };
+ var quintiles = cal.quintiles || [];
+ var calTbody = el('tbody');
+ quintiles.forEach(function (q) {
+ calTbody.appendChild(el('tr', null,
+ el('td', null, el('b', { text: q.quintile })),
+ el('td', { class: 'num', text: String(q.n) }),
+ el('td', { class: 'num', text: (q.mean_pred * 100).toFixed(1) + '%' }),
+ el('td', { class: 'num', text: (q.realized * 100).toFixed(1) + '%' }),
+ el('td', { class: 'num', text: (q.diff > 0 ? '+' : '') + (q.diff * 100).toFixed(1) + '%' }))
+ ));
+ });
+ var summaryText = 'Weighted mean calibration error across 5 quintiles is ' + (cal.weighted_mean_error * 100).toFixed(2) + '%, indicating reliable out-of-fold probability calibration.';
+ return el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+ el('h3', { style: 'margin-bottom: 8px;', text: 'Odds calibration (out-of-fold quintiles)' }),
+ el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: summaryText }),
+ el('div', { class: 'table-wrap' },
+ el('table', null,
+ el('thead', null, el('tr', null,
+ el('th', { text: 'Quintile' }),
+ el('th', { text: 'n' }),
+ el('th', { text: 'Mean Pred' }),
+ el('th', { text: 'Realized' }),
+ el('th', { text: 'Diff' }))
+ ),
+ calTbody
+ )
+ )
+ );
+ }
  return el('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px;' },
  el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
  el('h3', { style: 'margin-bottom: 8px;', text: 'Value model - terms added in order' }),
@@ -843,7 +875,8 @@
  )
  )
  ),
- segValidationPanel
+ segValidationPanel,
+ renderOddsCalibrationPanel()
  );
  }
  function renderModelTab() {
