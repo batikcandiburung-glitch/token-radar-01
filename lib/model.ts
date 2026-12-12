@@ -273,7 +273,8 @@ function solveOLS(X: number[][], y: number[]): number[] {
 
 function buildModelForComps(
   subComps: Array<{ tvl: number; mcap: number; category: string | null; change7d: number | null; ageDays: number | null; listedAt: string | null }>,
-  terms: string[]
+  terms: string[],
+  kVal = 8
 ) {
   const ratios = subComps.map(c => c.mcap / c.tvl);
   const medianRatio = ratios.length > 0 ? median(ratios) : 0.25;
@@ -307,7 +308,7 @@ function buildModelForComps(
     for (const [cat, resList] of catMap.entries()) {
       const n = resList.length;
       const meanRes = resList.reduce((a, b) => a + b, 0) / n;
-      catOffsets.set(cat, meanRes * (n / (n + 8)));
+      catOffsets.set(cat, meanRes * (n / (n + kVal)));
     }
   }
 
@@ -360,9 +361,10 @@ function buildModelForComps(
 
 function fitRobustModelForComps(
   subComps: Array<{ tvl: number; mcap: number; category: string | null; change7d: number | null; ageDays: number | null; listedAt: string | null }>,
-  keptTerms: string[]
+  keptTerms: string[],
+  kVal = 8
 ) {
-  const initialModel = buildModelForComps(subComps, keptTerms);
+  const initialModel = buildModelForComps(subComps, keptTerms, kVal);
   const absRes = subComps.map(c => {
     const predLn = initialModel.predict(c);
     return Math.abs((Math.log(c.mcap) - predLn) / Math.LN10);
@@ -370,11 +372,66 @@ function fitRobustModelForComps(
   const medAbs = median(absRes);
   const surviving = subComps.filter((c, i) => absRes[i]! <= 2.5 * medAbs);
   const survivingComps = surviving.length > 0 ? surviving : subComps;
-  const robustBuilt = buildModelForComps(survivingComps, keptTerms);
+  const robustBuilt = buildModelForComps(survivingComps, keptTerms, kVal);
   return {
     predict: (c: { tvl: number; category: string | null; change7d: number | null; ageDays: number | null }) => robustBuilt.predict(c),
     categoryOffsets: robustBuilt.categoryOffsets,
     droppedCount: subComps.length - survivingComps.length
+  };
+}
+
+function evaluateValueKModel(
+  comps: Array<{ tvl: number; mcap: number; category: string | null; change7d: number | null; ageDays: number | null; listedAt: string | null; slug: string }>,
+  kVal: number,
+  steakhouseComp: { tvl: number; category: string | null; change7d: number | null; ageDays: number | null },
+  steakhouseOdds: number
+) {
+  const keptTerms = ['T0', 'T1', 'T2'];
+  const N = comps.length;
+
+  let looSeSum = 0;
+  const looAbsErrs: number[] = [];
+  for (let i = 0; i < N; i++) {
+    const trainComps = comps.filter((_, idx) => idx !== i);
+    const robustModel = fitRobustModelForComps(trainComps, keptTerms, kVal);
+    const comp = comps[i]!;
+    const pred = robustModel.predict(comp);
+    const err = (Math.log(comp.mcap) - pred) / Math.LN10;
+    looSeSum += err * err;
+    looAbsErrs.push(Math.abs(err));
+  }
+  const looRmse = Math.sqrt(looSeSum / N);
+  const medianAbsErr = median(looAbsErrs);
+  const medianMissLoo = Math.pow(10, medianAbsErr);
+
+  const nullListed = comps.filter(c => c.listedAt === null);
+  const dated = comps.filter(c => c.listedAt !== null).sort((a, b) => (a.listedAt! < b.listedAt! ? -1 : a.listedAt! > b.listedAt! ? 1 : a.slug < b.slug ? -1 : 1));
+  const mid = Math.floor(dated.length / 2);
+  const trainCompsWf = [...nullListed, ...dated.slice(0, mid)];
+  const testCompsWf = dated.slice(mid);
+
+  const trainRobustModel = fitRobustModelForComps(trainCompsWf, keptTerms, kVal);
+  let wfSeSum = 0;
+  for (const c of testCompsWf) {
+    const pred = trainRobustModel.predict(c);
+    const err = (Math.log(c.mcap) - pred) / Math.LN10;
+    wfSeSum += err * err;
+  }
+  const wfRmse = testCompsWf.length > 0 ? Math.sqrt(wfSeSum / testCompsWf.length) : 0;
+
+  const finalRobustModel = fitRobustModelForComps(comps, keptTerms, kVal);
+  const shPredLn = finalRobustModel.predict(steakhouseComp);
+  const shLaunchVal = Math.exp(shPredLn);
+  const shImpliedVal = shLaunchVal * steakhouseOdds;
+
+  return {
+    label: `k = ${kVal}`,
+    k: kVal,
+    loo_rmse: round4(looRmse),
+    wf_rmse: round4(wfRmse),
+    median_miss_loo: round4(medianMissLoo),
+    launch_value_steakhouse: Math.round(shLaunchVal),
+    implied_value_steakhouse: Math.round(shImpliedVal)
   };
 }
 
@@ -2046,6 +2103,17 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   }).sort((a, b) => b.comps - a.comps);
 
+  const steakhouseProto = snapshot.protocols.find(p => p.slug === 'steakhouse-financial');
+  const steakhouseComp = steakhouseProto ? {
+    tvl: steakhouseProto.tvl_usd,
+    category: steakhouseProto.category,
+    change7d: steakhouseProto.change_7d,
+    ageDays: ageDays(asOf, steakhouseProto.listed_at)
+  } : { tvl: 0, category: null, change7d: null, ageDays: null };
+  const steakhouseEvaluated = evaluatedRows.find(r => r.p.slug === 'steakhouse-financial');
+  const steakhouseOdds = steakhouseEvaluated ? steakhouseEvaluated.odds : 0.5;
+  const valueKLadder = [2, 4, 8, 16, 32].map(kVal => evaluateValueKModel(compsRaw, kVal, steakhouseComp, steakhouseOdds));
+
   const radarData: RadarData = {
     as_of: asOf,
     source: snapshot.source,
@@ -2081,6 +2149,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       peer_sets: peerSetsSummary,
       odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
+      value_k_ladder: valueKLadder,
       odds_calibration: plattAdopted ? { quintiles: plattEval.calibration_quintiles, weighted_mean_error: plattEval.calibration_error } : computeOddsCalibration(finalOofForCal, finalOofActuals),
       platt_scaling: {
         status: plattAdopted ? 'adopted' : 'tested-not-kept',
