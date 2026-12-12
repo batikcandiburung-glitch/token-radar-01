@@ -1685,7 +1685,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
   const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
 
-  const l2LadderValues = [0.03, 0.1, 0.3, 1.0, 3.0];
+  const l2LadderValues = [0.01, 0.02, 0.03, 0.05, 0.1];
   const oddsL2Results: Array<{
     l2: number;
     cv_brier: number;
@@ -1723,18 +1723,18 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   });
 
-  const baselineL2Item = evaluatedL2s.find(e => e.l2 === 1.0)!;
+  const baselineL2Item = evaluatedL2s.find(e => e.l2 === 0.03)!;
   const champNestedCv = baselineL2Item.nested_cv_brier;
   const champNestedWf = baselineL2Item.nested_wf_brier;
   const champAuc = baselineL2Item.auc;
   const champCalErr = baselineL2Item.calibration_error;
 
   const qualifyingL2s = evaluatedL2s.filter(e =>
-    e.l2 !== 1.0 &&
-    e.nested_cv_brier < 0.1991 &&
-    e.nested_wf_brier < 0.2288 &&
-    e.auc >= 0.7585 &&
-    e.calibration_error <= 0.0278
+    e.l2 !== 0.03 &&
+    e.nested_cv_brier < 0.1958 &&
+    e.nested_wf_brier < 0.2255 &&
+    e.auc >= 0.7682 &&
+    e.calibration_error <= 0.0146
   );
 
   let adoptedL2Item: typeof evaluatedL2s[number] | null = null;
@@ -1746,9 +1746,14 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   for (const item of evaluatedL2s) {
     let status = 'tested-not-kept';
     let note = 'Tested-not-kept: does not meet adoption criteria';
-    if (item.l2 === 1.0) {
-      status = 'baseline';
-      note = 'Baseline odds model (L2 = 1.0)';
+    if (item.l2 === 0.03) {
+      if (adoptedL2Item) {
+        status = 'tested-not-kept';
+        note = 'Tested-not-kept: superseded by adopted L2 regularization';
+      } else {
+        status = 'baseline';
+        note = 'Baseline odds model (L2 = 0.03)';
+      }
     } else if (adoptedL2Item && adoptedL2Item.l2 === item.l2) {
       status = 'adopted';
       note = 'Adopting L2 regularization: improved nested CV/WF Brier, AUC, and calibration';
@@ -1768,7 +1773,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
-  const activeL2 = adoptedL2Item ? adoptedL2Item.l2 : 1.0;
+  const activeL2 = adoptedL2Item ? adoptedL2Item.l2 : 0.03;
   const fullXActive = extractFeaturesForPeers(activePeersRaw, activePeersRaw, activePeerY, asOf, activeBestSetIndex);
   activeBestModel = trainLogisticRegression(fullXActive, activePeerY, 2000, 0.1, activeL2);
 
