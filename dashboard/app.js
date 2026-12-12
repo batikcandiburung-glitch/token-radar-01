@@ -883,7 +883,44 @@
  )
  ),
  segValidationPanel,
- renderOddsCalibrationPanel()
+ renderOddsCalibrationPanel(),
+ renderOddsL2LadderPanel()
+ );
+ }
+ function renderOddsL2LadderPanel() {
+ var rep = DATA.report || {};
+ var l2Ladder = rep.odds_l2_ladder || [];
+ var l2Tbody = el('tbody');
+ l2Ladder.forEach(function (item) {
+ var isAdopted = item.status === 'adopted';
+ var statusText = isAdopted ? 'adopted' : item.status;
+ var l2Cell = el('div', { style: 'display: flex; flex-direction: column;' },
+ el('b', { style: isAdopted ? 'color: var(--accent);' : '', text: String(item.l2) + (isAdopted ? ' ★' : '') }),
+ el('span', { class: 'sub', style: 'font-size: 10px;', text: statusText })
+ );
+ var aucCalCell = el('div', { style: 'display: flex; flex-direction: column;' },
+ el('span', { text: String(item.auc) }),
+ el('span', { class: 'sub', style: 'font-size: 10px;', text: (item.calibration_error * 100).toFixed(1) + '%' })
+ );
+ l2Tbody.appendChild(el('tr', { style: isAdopted ? 'font-weight: 600;' : '' },
+ el('td', null, l2Cell),
+ el('td', { class: 'num', text: item.nested_cv_brier + '/' + item.nested_wf_brier }),
+ el('td', { class: 'num' }, aucCalCell)
+ ));
+ });
+ return el('div', { class: 'panel', style: 'padding: 24px; margin: 0;' },
+ el('h3', { style: 'margin-bottom: 8px;', text: 'L2 regularization ladder' }),
+ el('p', { class: 'sub', style: 'margin-bottom: 16px;', text: 'Nested CV/WF Brier, AUC & calibration across L2.' }),
+ el('div', { class: 'table-wrap' },
+ el('table', null,
+ el('thead', null, el('tr', null,
+ el('th', { text: 'L2/Stat' }),
+ el('th', { text: 'CV/WF' }),
+ el('th', { text: 'AUC/Cal' }))
+ ),
+ l2Tbody
+ )
+ )
  );
  }
  function renderModelTab() {

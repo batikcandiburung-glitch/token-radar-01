@@ -860,7 +860,8 @@ function evaluatePlattNestedCV(
   wfTestPeers: SnapshotProtocol[],
   wfTestY: number[],
   asOf: string,
-  setIdx: number
+  setIdx: number,
+  l2 = 1.0
 ) {
   let cvBrierSum = 0;
   const oofPreds: number[] = [];
@@ -912,7 +913,7 @@ function evaluatePlattNestedCV(
       if (iTrainPeers.length === 0 || iTestPeers.length === 0) continue;
       const iTrainX = extractFeaturesForPeers(iTrainPeers, iTrainPeers, iTrainY, asOf, setIdx);
       const iTestX = extractFeaturesForPeers(iTestPeers, iTrainPeers, iTrainY, asOf, setIdx);
-      const iModel = trainLogisticRegression(iTrainX, iTrainY);
+      const iModel = trainLogisticRegression(iTrainX, iTrainY, 2000, 0.1, l2);
       for (let i = 0; i < iTestX.length; i++) {
         innerOofPreds.push(predictLogistic(iModel, iTestX[i]!));
         innerOofActuals.push(iTestY[i]!);
@@ -924,7 +925,7 @@ function evaluatePlattNestedCV(
 
     const trainX = extractFeaturesForPeers(trainPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
     const testX = extractFeaturesForPeers(testPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
-    const outerModel = trainLogisticRegression(trainX, trainYFold);
+    const outerModel = trainLogisticRegression(trainX, trainYFold, 2000, 0.1, l2);
 
     for (let i = 0; i < testX.length; i++) {
       const rawPred = predictLogistic(outerModel, testX[i]!);
@@ -961,7 +962,7 @@ function evaluatePlattNestedCV(
     if (iTrainPeers.length === 0 || iTestPeers.length === 0) continue;
     const iTrainX = extractFeaturesForPeers(iTrainPeers, iTrainPeers, iTrainY, asOf, setIdx);
     const iTestX = extractFeaturesForPeers(iTestPeers, iTrainPeers, iTrainY, asOf, setIdx);
-    const iModel = trainLogisticRegression(iTrainX, iTrainY);
+    const iModel = trainLogisticRegression(iTrainX, iTrainY, 2000, 0.1, l2);
     for (let i = 0; i < iTestX.length; i++) {
       wfInnerOofPreds.push(predictLogistic(iModel, iTestX[i]!));
       wfInnerOofActuals.push(iTestY[i]!);
@@ -973,7 +974,7 @@ function evaluatePlattNestedCV(
   const wfTestX = extractFeaturesForPeers(wfTestPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
   let wfBrier = 0;
   if (wfTrainX.length > 0 && wfTestX.length > 0) {
-    const wfModel = trainLogisticRegression(wfTrainX, wfTrainY);
+    const wfModel = trainLogisticRegression(wfTrainX, wfTrainY, 2000, 0.1, l2);
     let wfSe = 0;
     for (let i = 0; i < wfTestX.length; i++) {
       const rawPred = predictLogistic(wfModel, wfTestX[i]!);
@@ -1157,7 +1158,8 @@ function evaluateSingleSet(
   wfTestPeers: SnapshotProtocol[],
   wfTestY: number[],
   asOf: string,
-  setIdx: number
+  setIdx: number,
+  l2 = 1.0
 ) {
   let cvBrierSum = 0;
   const oofPreds: number[] = [];
@@ -1185,7 +1187,7 @@ function evaluateSingleSet(
     const trainX = extractFeaturesForPeers(trainPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
     const testX = extractFeaturesForPeers(testPeersFold, trainPeersFold, trainYFold, asOf, setIdx);
 
-    const model = trainLogisticRegression(trainX, trainYFold);
+    const model = trainLogisticRegression(trainX, trainYFold, 2000, 0.1, l2);
     for (let i = 0; i < testX.length; i++) {
       const pred = predictLogistic(model, testX[i]!);
       oofPreds.push(pred);
@@ -1200,7 +1202,7 @@ function evaluateSingleSet(
   const wfTestX = extractFeaturesForPeers(wfTestPeers, wfTrainPeers, wfTrainY, asOf, setIdx);
   let wfBrier = 0;
   if (wfTrainX.length > 0 && wfTestX.length > 0) {
-    const wfModel = trainLogisticRegression(wfTrainX, wfTrainY);
+    const wfModel = trainLogisticRegression(wfTrainX, wfTrainY, 2000, 0.1, l2);
     let wfSe = 0;
     for (let i = 0; i < wfTestX.length; i++) {
       const pred = predictLogistic(wfModel, wfTestX[i]!);
@@ -1678,6 +1680,98 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
+  const byDateActive = [...activePeersRaw].map((p, idx) => ({ p, y: activePeerY[idx]! })).sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
+  const medDateActive = byDateActive[Math.floor(byDateActive.length / 2)]?.p.listed_at ?? '';
+  const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
+  const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
+
+  const l2LadderValues = [0.03, 0.1, 0.3, 1.0, 3.0];
+  const oddsL2Results: Array<{
+    l2: number;
+    cv_brier: number;
+    wf_brier: number;
+    auc: number;
+    nested_cv_brier: number;
+    nested_wf_brier: number;
+    calibration_error: number;
+    status: string;
+    note: string;
+  }> = [];
+
+  const evaluatedL2s = l2LadderValues.map(l2Val => {
+    const rawRes = evaluateSingleSet(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, activeBestSetIndex, l2Val
+    );
+    const auc = computeAUC(rawRes.oofPreds, rawRes.oofActuals);
+    const plattRes = evaluatePlattNestedCV(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, activeBestSetIndex, l2Val
+    );
+    return {
+      l2: l2Val,
+      cv_brier: round4(rawRes.cvBrier),
+      wf_brier: round4(rawRes.wfBrier),
+      auc: round4(auc),
+      nested_cv_brier: plattRes.cv_brier,
+      nested_wf_brier: plattRes.wf_brier,
+      calibration_error: plattRes.calibration_error
+    };
+  });
+
+  const baselineL2Item = evaluatedL2s.find(e => e.l2 === 1.0)!;
+  const champNestedCv = baselineL2Item.nested_cv_brier;
+  const champNestedWf = baselineL2Item.nested_wf_brier;
+  const champAuc = baselineL2Item.auc;
+  const champCalErr = baselineL2Item.calibration_error;
+
+  const qualifyingL2s = evaluatedL2s.filter(e =>
+    e.l2 !== 1.0 &&
+    e.nested_cv_brier < 0.1991 &&
+    e.nested_wf_brier < 0.2288 &&
+    e.auc >= 0.7585 &&
+    e.calibration_error <= 0.0278
+  );
+
+  let adoptedL2Item: typeof evaluatedL2s[number] | null = null;
+  if (qualifyingL2s.length > 0) {
+    qualifyingL2s.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
+    adoptedL2Item = qualifyingL2s[0]!;
+  }
+
+  for (const item of evaluatedL2s) {
+    let status = 'tested-not-kept';
+    let note = 'Tested-not-kept: does not meet adoption criteria';
+    if (item.l2 === 1.0) {
+      status = 'baseline';
+      note = 'Baseline odds model (L2 = 1.0)';
+    } else if (adoptedL2Item && adoptedL2Item.l2 === item.l2) {
+      status = 'adopted';
+      note = 'Adopting L2 regularization: improved nested CV/WF Brier, AUC, and calibration';
+    } else {
+      note = 'Tested-not-kept: does not simultaneously beat champion nested thresholds';
+    }
+    oddsL2Results.push({
+      l2: item.l2,
+      cv_brier: item.cv_brier,
+      wf_brier: item.wf_brier,
+      auc: item.auc,
+      nested_cv_brier: item.nested_cv_brier,
+      nested_wf_brier: item.nested_wf_brier,
+      calibration_error: item.calibration_error,
+      status,
+      note
+    });
+  }
+
+  const activeL2 = adoptedL2Item ? adoptedL2Item.l2 : 1.0;
+  const fullXActive = extractFeaturesForPeers(activePeersRaw, activePeersRaw, activePeerY, asOf, activeBestSetIndex);
+  activeBestModel = trainLogisticRegression(fullXActive, activePeerY, 2000, 0.1, activeL2);
+
   const finalOofPreds: number[] = [];
   const finalOofActuals: number[] = [];
   for (let fold = 0; fold < 10; fold++) {
@@ -1698,7 +1792,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       }
     }
     if (trainX.length > 0 && testX.length > 0) {
-      const model = trainLogisticRegression(trainX, trainYArr);
+      const model = trainLogisticRegression(trainX, trainYArr, 2000, 0.1, activeL2);
       for (let i = 0; i < testX.length; i++) {
         finalOofPreds.push(predictLogistic(model, testX[i]!));
         finalOofActuals.push(testYArr[i]!);
@@ -1707,16 +1801,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   }
   const oddsCvAuc = round4(computeAUC(finalOofPreds, finalOofActuals));
 
-  const byDateActive = [...activePeersRaw].map((p, idx) => ({ p, y: activePeerY[idx]! })).sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
-  const medDateActive = byDateActive[Math.floor(byDateActive.length / 2)]?.p.listed_at ?? '';
-  const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
-  const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
-
   const plattEval = evaluatePlattNestedCV(
     activePeersRaw, activePeerY,
     wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
     wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
-    asOf, activeBestSetIndex
+    asOf, activeBestSetIndex, activeL2
   );
 
   const champCalBefore = computeOddsCalibration(finalOofPreds, finalOofActuals);
@@ -1982,9 +2071,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_terms: plattAdopted ? [...activeOddsTerms, { term: 'Platt Scaling', cv_brier: plattEval.cv_brier, wf_brier: plattEval.wf_brier, status: 'adopted' }] : activeOddsTerms,
       odds_cv_brier: plattAdopted ? plattEval.cv_brier : round4(activeCvBrier),
       odds_wf_brier: plattAdopted ? plattEval.wf_brier : round4(activeWfBrier),
-      odds_cv_auc: round4(activeAuc),
+      odds_cv_auc: oddsCvAuc,
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
+      odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
       odds_calibration: plattAdopted ? { quintiles: plattEval.calibration_quintiles, weighted_mean_error: plattEval.calibration_error } : computeOddsCalibration(finalOofForCal, finalOofActuals),
       platt_scaling: {
