@@ -130,6 +130,15 @@ export interface RadarData {
       calibration_error: number;
       status: string;
     }>;
+    odds_feature_l2_ladder?: Array<{
+      set: number;
+      l2: number;
+      nested_cv_brier: number;
+      nested_wf_brier: number;
+      auc: number;
+      calibration_error: number;
+      status: string;
+    }>;
     miss_segments?: {
       categories: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
       tvl_bands: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
@@ -1831,6 +1840,84 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
+  const featureL2Combos = [
+    { set: 9, l2: 0.03 },
+    { set: 10, l2: 0.03 },
+    { set: 16, l2: 0.1 },
+    { set: 16, l2: 0.2 },
+    { set: 19, l2: 0.1 },
+    { set: 19, l2: 0.2 }
+  ];
+
+  const oddsFeatureL2Results: Array<{
+    set: number;
+    l2: number;
+    nested_cv_brier: number;
+    nested_wf_brier: number;
+    auc: number;
+    calibration_error: number;
+    status: string;
+  }> = [];
+
+  const evaluatedFeatureL2s = featureL2Combos.map(combo => {
+    const rawRes = evaluateSingleSet(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, combo.set, combo.l2
+    );
+    const auc = computeAUC(rawRes.oofPreds, rawRes.oofActuals);
+    const plattRes = evaluatePlattNestedCV(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, combo.set, combo.l2
+    );
+    return {
+      set: combo.set,
+      l2: combo.l2,
+      nested_cv_brier: plattRes.cv_brier,
+      nested_wf_brier: plattRes.wf_brier,
+      auc: round4(auc),
+      calibration_error: plattRes.calibration_error
+    };
+  });
+
+  const qualifyingFeatureL2s = evaluatedFeatureL2s.filter(e =>
+    e.nested_cv_brier < 0.1958 &&
+    e.nested_wf_brier < 0.2255 &&
+    e.auc >= 0.7682 &&
+    e.calibration_error <= 0.0146
+  );
+
+  let adoptedFeatureL2Item: typeof evaluatedFeatureL2s[number] | null = null;
+  if (qualifyingFeatureL2s.length > 0) {
+    qualifyingFeatureL2s.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
+    adoptedFeatureL2Item = qualifyingFeatureL2s[0]!;
+  }
+
+  let adoptedFeatureL2: number | null = null;
+  if (adoptedFeatureL2Item) {
+    activeBestSetIndex = adoptedFeatureL2Item.set;
+    adoptedFeatureL2 = adoptedFeatureL2Item.l2;
+  }
+
+  for (const item of evaluatedFeatureL2s) {
+    let status = 'tested-not-kept';
+    if (adoptedFeatureL2Item && adoptedFeatureL2Item.set === item.set && adoptedFeatureL2Item.l2 === item.l2) {
+      status = 'adopted';
+    }
+    oddsFeatureL2Results.push({
+      set: item.set,
+      l2: item.l2,
+      nested_cv_brier: item.nested_cv_brier,
+      nested_wf_brier: item.nested_wf_brier,
+      auc: item.auc,
+      calibration_error: item.calibration_error,
+      status
+    });
+  }
+
   const l2LadderValues = [0.01, 0.02, 0.03, 0.05, 0.1];
   const oddsL2Results: Array<{
     l2: number;
@@ -1919,7 +2006,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
-  const activeL2 = adoptedL2Item ? adoptedL2Item.l2 : 0.03;
+  const activeL2 = adoptedFeatureL2 !== null ? adoptedFeatureL2 : (adoptedL2Item ? adoptedL2Item.l2 : 0.03);
   const fullXActive = extractFeaturesForPeers(activePeersRaw, activePeersRaw, activePeerY, asOf, activeBestSetIndex);
   activeBestModel = trainLogisticRegression(fullXActive, activePeerY, 2000, 0.1, activeL2);
 
@@ -2237,6 +2324,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
       odds_feature_ladder: oddsFeatureResults,
+      odds_feature_l2_ladder: oddsFeatureL2Results,
       odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
       value_k_ladder: valueKLadder,
