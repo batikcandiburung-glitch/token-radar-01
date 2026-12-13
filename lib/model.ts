@@ -121,6 +121,15 @@ export interface RadarData {
       status: string;
       note: string;
     }>;
+    odds_feature_ladder?: Array<{
+      set: number;
+      feature: string;
+      nested_cv_brier: number;
+      nested_wf_brier: number;
+      auc: number;
+      calibration_error: number;
+      status: string;
+    }>;
     miss_segments?: {
       categories: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
       tvl_bands: Array<{ segment: string; n: number; median_miss: number; mean_abs_err: number; share_se: number; top_misses: Array<{ slug: string; name: string; category: string | null; tvl_usd: number; mcap_usd: number; abs_err: number; direction: string }> }>;
@@ -804,6 +813,14 @@ function extractFeaturesForPeers(
           baseF8[10]!,
           Math.log(1 + ageY) * Math.log1p(p.chains.length)
         ];
+      case 16:
+        return [...baseF8, Math.log(Math.max(1, tvl) / chainsCount)];
+      case 17:
+        return [...baseF8, Math.sign(change7d) * Math.sqrt(Math.abs(change7d))];
+      case 18:
+        return [...baseF8, Math.log(Math.max(1, tvl)) * (change7d / 100)];
+      case 19:
+        return [...baseF8, chainsCount >= 3 ? 1 : 0];
       default:
         return baseF8;
     }
@@ -1742,6 +1759,78 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
   const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
 
+  const candidateFeatureSets = [16, 17, 18, 19];
+  const oddsFeatureResults: Array<{
+    set: number;
+    feature: string;
+    nested_cv_brier: number;
+    nested_wf_brier: number;
+    auc: number;
+    calibration_error: number;
+    status: string;
+  }> = [];
+
+  const evaluatedFeatures = candidateFeatureSets.map(setIdx => {
+    const rawRes = evaluateSingleSet(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, setIdx, 0.03
+    );
+    const auc = computeAUC(rawRes.oofPreds, rawRes.oofActuals);
+    const plattRes = evaluatePlattNestedCV(
+      activePeersRaw, activePeerY,
+      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
+      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
+      asOf, setIdx, 0.03
+    );
+    const featureDesc = setIdx === 16 ? 'log(max(1,tvl) / chainsCount)'
+      : setIdx === 17 ? 'sign(change7d) * sqrt(abs(change7d))'
+      : setIdx === 18 ? 'log(max(1,tvl)) * (change7d/100)'
+      : 'chainsCount >= 3 ? 1 : 0';
+    return {
+      set: setIdx,
+      feature: featureDesc,
+      nested_cv_brier: plattRes.cv_brier,
+      nested_wf_brier: plattRes.wf_brier,
+      auc: round4(auc),
+      calibration_error: plattRes.calibration_error
+    };
+  });
+
+  const qualifyingFeatures = evaluatedFeatures.filter(e =>
+    e.nested_cv_brier < 0.1958 &&
+    e.nested_wf_brier < 0.2255 &&
+    e.auc >= 0.7682 &&
+    e.calibration_error <= 0.0146
+  );
+
+  let adoptedFeatureItem: typeof evaluatedFeatures[number] | null = null;
+  if (qualifyingFeatures.length > 0) {
+    qualifyingFeatures.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
+    adoptedFeatureItem = qualifyingFeatures[0]!;
+  }
+
+  if (adoptedFeatureItem) {
+    activeBestSetIndex = adoptedFeatureItem.set;
+  }
+
+  for (const item of evaluatedFeatures) {
+    let status = 'tested-not-kept';
+    if (adoptedFeatureItem && adoptedFeatureItem.set === item.set) {
+      status = 'adopted';
+    }
+    oddsFeatureResults.push({
+      set: item.set,
+      feature: item.feature,
+      nested_cv_brier: item.nested_cv_brier,
+      nested_wf_brier: item.nested_wf_brier,
+      auc: item.auc,
+      calibration_error: item.calibration_error,
+      status
+    });
+  }
+
   const l2LadderValues = [0.01, 0.02, 0.03, 0.05, 0.1];
   const oddsL2Results: Array<{
     l2: number;
@@ -2147,6 +2236,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_cv_auc: oddsCvAuc,
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
+      odds_feature_ladder: oddsFeatureResults,
       odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
       value_k_ladder: valueKLadder,
