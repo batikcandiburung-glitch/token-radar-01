@@ -121,6 +121,17 @@ export interface RadarData {
       status: string;
       note: string;
     }>;
+    odds_peer_threshold_ladder?: Array<{
+      age_threshold: number;
+      peers: number;
+      base_rate: number;
+      nested_cv_brier: number;
+      nested_wf_brier: number;
+      auc: number;
+      calibration_error: number;
+      skill: number;
+      status: string;
+    }>;
     odds_interaction_ladder?: Array<{
       set: number;
       feature: string;
@@ -1851,6 +1862,135 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
+  const thresholdConfigs = [
+    { name: 'Age 75d (fine)', ageThreshold: 75, includeOtherRegime: false, pricedOnly: false },
+    { name: 'Age 105d (fine)', ageThreshold: 105, includeOtherRegime: false, pricedOnly: false },
+    { name: 'Age 135d (fine)', ageThreshold: 135, includeOtherRegime: false, pricedOnly: false }
+  ];
+
+  const oddsPeerThresholdResults: Array<{
+    age_threshold: number;
+    peers: number;
+    base_rate: number;
+    nested_cv_brier: number;
+    nested_wf_brier: number;
+    auc: number;
+    calibration_error: number;
+    skill: number;
+    status: string;
+  }> = [];
+
+  const evaluatedThresholds = thresholdConfigs.map(tc => {
+    const pData = getPeersForVariant(snapshot, asOf, tc);
+    const paired = pData.peersRaw.map((p, idx) => ({ p, y: pData.peerY[idx]! }));
+    paired.sort((a, b) => (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+    const sortedPeers = paired.map(i => i.p);
+    const sortedPeerY = paired.map(i => i.y);
+    const baseRate = round4(sortedPeerY.reduce((a, b) => a + b, 0) / Math.max(1, sortedPeerY.length));
+    const baselineBrier = baseRate * (1 - baseRate);
+
+    const byDate = [...paired].sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
+    const medianDate = byDate[Math.floor(byDate.length / 2)]?.p.listed_at ?? '';
+    const wfTrain = paired.filter(i => i.p.listed_at! <= medianDate);
+    const wfTest = paired.filter(i => i.p.listed_at! > medianDate);
+
+    const f8Res = evaluateSingleSet(
+      sortedPeers, sortedPeerY,
+      wfTrain.map(i => i.p), wfTrain.map(i => i.y),
+      wfTest.map(i => i.p), wfTest.map(i => i.y),
+      asOf, 8, 0.03
+    );
+    const auc = round4(computeAUC(f8Res.oofPreds, f8Res.oofActuals));
+    const plattRes = evaluatePlattNestedCV(
+      sortedPeers, sortedPeerY,
+      wfTrain.map(i => i.p), wfTrain.map(i => i.y),
+      wfTest.map(i => i.p), wfTest.map(i => i.y),
+      asOf, 8, 0.03
+    );
+    const skill = baselineBrier > 0 ? round4(1 - (plattRes.cv_brier / baselineBrier)) : 0;
+
+    return {
+      config: tc,
+      age_threshold: tc.ageThreshold,
+      peers: sortedPeers.length,
+      base_rate: baseRate,
+      nested_cv_brier: plattRes.cv_brier,
+      nested_wf_brier: plattRes.wf_brier,
+      auc,
+      calibration_error: plattRes.calibration_error,
+      skill,
+      sortedPeers,
+      sortedPeerY
+    };
+  });
+
+  const qualifyingThresholds = evaluatedThresholds.filter(e =>
+    e.nested_cv_brier < 0.1958 &&
+    e.nested_wf_brier < 0.2255 &&
+    e.auc >= 0.7682 &&
+    e.calibration_error <= 0.0146 &&
+    e.skill > 0.2152
+  );
+
+  let adoptedThresholdItem: typeof evaluatedThresholds[number] | null = null;
+  if (qualifyingThresholds.length > 0) {
+    qualifyingThresholds.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
+    adoptedThresholdItem = qualifyingThresholds[0]!;
+  }
+
+  if (adoptedThresholdItem) {
+    activePeersRaw = adoptedThresholdItem.sortedPeers;
+    activePeerY = adoptedThresholdItem.sortedPeerY;
+    activeBaseRate = adoptedThresholdItem.base_rate;
+  }
+
+  for (const item of evaluatedThresholds) {
+    let status = 'tested-not-kept';
+    if (adoptedThresholdItem && adoptedThresholdItem.age_threshold === item.age_threshold) {
+      status = 'adopted';
+    }
+    oddsPeerThresholdResults.push({
+      age_threshold: item.age_threshold,
+      peers: item.peers,
+      base_rate: item.base_rate,
+      nested_cv_brier: item.nested_cv_brier,
+      nested_wf_brier: item.nested_wf_brier,
+      auc: item.auc,
+      calibration_error: item.calibration_error,
+      skill: item.skill,
+      status
+    });
+
+    if (adoptedThresholdItem && adoptedThresholdItem.age_threshold === item.age_threshold) {
+      for (const entry of peerSetsSummary) {
+        if (entry.status === 'adopted') {
+          entry.status = 'tested-not-kept';
+        }
+      }
+      peerSetsSummary.push({
+        variant: item.config.name,
+        peers: item.peers,
+        base_rate: item.base_rate,
+        cv_brier: item.nested_cv_brier,
+        wf_brier: item.nested_wf_brier,
+        auc: item.auc,
+        status: 'adopted',
+        note: 'Adopted fine age threshold at L2=0.03'
+      });
+    } else {
+      peerSetsSummary.push({
+        variant: item.config.name,
+        peers: item.peers,
+        base_rate: item.base_rate,
+        cv_brier: item.nested_cv_brier,
+        wf_brier: item.nested_wf_brier,
+        auc: item.auc,
+        status: 'tested-not-kept',
+        note: 'Tested-not-kept: does not meet adoption criteria'
+      });
+    }
+  }
+
   const byDateActive = [...activePeersRaw].map((p, idx) => ({ p, y: activePeerY[idx]! })).sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : a.p.listed_at! > b.p.listed_at! ? 1 : a.p.slug < b.p.slug ? -1 : 1));
   const medDateActive = byDateActive[Math.floor(byDateActive.length / 2)]?.p.listed_at ?? '';
   const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
@@ -2326,6 +2466,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_cv_auc: oddsCvAuc,
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
+      odds_peer_threshold_ladder: oddsPeerThresholdResults,
       odds_interaction_ladder: oddsInteractionResults,
       odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
