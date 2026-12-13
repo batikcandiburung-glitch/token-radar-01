@@ -121,18 +121,9 @@ export interface RadarData {
       status: string;
       note: string;
     }>;
-    odds_feature_ladder?: Array<{
+    odds_interaction_ladder?: Array<{
       set: number;
       feature: string;
-      nested_cv_brier: number;
-      nested_wf_brier: number;
-      auc: number;
-      calibration_error: number;
-      status: string;
-    }>;
-    odds_feature_l2_ladder?: Array<{
-      set: number;
-      l2: number;
       nested_cv_brier: number;
       nested_wf_brier: number;
       auc: number;
@@ -830,6 +821,14 @@ function extractFeaturesForPeers(
         return [...baseF8, Math.log(Math.max(1, tvl)) * (change7d / 100)];
       case 19:
         return [...baseF8, chainsCount >= 3 ? 1 : 0];
+      case 20:
+        return [...baseF8, Math.log(1 + ageY) * (fam === 'lending' ? 1 : 0)];
+      case 21:
+        return [...baseF8, Math.log(1 + ageY) * (fam === 'dex' ? 1 : 0)];
+      case 22:
+        return [...baseF8, fam === 'other' ? 1 : 0];
+      case 23:
+        return [...baseF8, Math.min(ageY, 3)];
       default:
         return baseF8;
     }
@@ -1768,8 +1767,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const wfTrainActive = byDateActive.filter(i => i.p.listed_at! <= medDateActive);
   const wfTestActive = byDateActive.filter(i => i.p.listed_at! > medDateActive);
 
-  const candidateFeatureSets = [16, 17, 18, 19];
-  const oddsFeatureResults: Array<{
+  const candidateInteractionSets = [20, 21, 22, 23];
+  const oddsInteractionResults: Array<{
     set: number;
     feature: string;
     nested_cv_brier: number;
@@ -1779,7 +1778,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     status: string;
   }> = [];
 
-  const evaluatedFeatures = candidateFeatureSets.map(setIdx => {
+  const evaluatedInteractions = candidateInteractionSets.map(setIdx => {
     const rawRes = evaluateSingleSet(
       activePeersRaw, activePeerY,
       wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
@@ -1793,10 +1792,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
       asOf, setIdx, 0.03
     );
-    const featureDesc = setIdx === 16 ? 'log(max(1,tvl) / chainsCount)'
-      : setIdx === 17 ? 'sign(change7d) * sqrt(abs(change7d))'
-      : setIdx === 18 ? 'log(max(1,tvl)) * (change7d/100)'
-      : 'chainsCount >= 3 ? 1 : 0';
+    const featureDesc = setIdx === 20 ? "log(1+ageY) * (fam==='lending' ? 1 : 0)"
+      : setIdx === 21 ? "log(1+ageY) * (fam==='dex' ? 1 : 0)"
+      : setIdx === 22 ? "fam==='other' ? 1 : 0"
+      : "Math.min(ageY, 3)";
     return {
       set: setIdx,
       feature: featureDesc,
@@ -1807,109 +1806,31 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   });
 
-  const qualifyingFeatures = evaluatedFeatures.filter(e =>
+  const qualifyingInteractions = evaluatedInteractions.filter(e =>
     e.nested_cv_brier < 0.1958 &&
     e.nested_wf_brier < 0.2255 &&
     e.auc >= 0.7682 &&
     e.calibration_error <= 0.0146
   );
 
-  let adoptedFeatureItem: typeof evaluatedFeatures[number] | null = null;
-  if (qualifyingFeatures.length > 0) {
-    qualifyingFeatures.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
-    adoptedFeatureItem = qualifyingFeatures[0]!;
+  let adoptedInteractionItem: typeof evaluatedInteractions[number] | null = null;
+  if (qualifyingInteractions.length > 0) {
+    qualifyingInteractions.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
+    adoptedInteractionItem = qualifyingInteractions[0]!;
   }
 
-  if (adoptedFeatureItem) {
-    activeBestSetIndex = adoptedFeatureItem.set;
+  if (adoptedInteractionItem) {
+    activeBestSetIndex = adoptedInteractionItem.set;
   }
 
-  for (const item of evaluatedFeatures) {
+  for (const item of evaluatedInteractions) {
     let status = 'tested-not-kept';
-    if (adoptedFeatureItem && adoptedFeatureItem.set === item.set) {
+    if (adoptedInteractionItem && adoptedInteractionItem.set === item.set) {
       status = 'adopted';
     }
-    oddsFeatureResults.push({
+    oddsInteractionResults.push({
       set: item.set,
       feature: item.feature,
-      nested_cv_brier: item.nested_cv_brier,
-      nested_wf_brier: item.nested_wf_brier,
-      auc: item.auc,
-      calibration_error: item.calibration_error,
-      status
-    });
-  }
-
-  const featureL2Combos = [
-    { set: 9, l2: 0.03 },
-    { set: 10, l2: 0.03 },
-    { set: 16, l2: 0.1 },
-    { set: 16, l2: 0.2 },
-    { set: 19, l2: 0.1 },
-    { set: 19, l2: 0.2 }
-  ];
-
-  const oddsFeatureL2Results: Array<{
-    set: number;
-    l2: number;
-    nested_cv_brier: number;
-    nested_wf_brier: number;
-    auc: number;
-    calibration_error: number;
-    status: string;
-  }> = [];
-
-  const evaluatedFeatureL2s = featureL2Combos.map(combo => {
-    const rawRes = evaluateSingleSet(
-      activePeersRaw, activePeerY,
-      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
-      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
-      asOf, combo.set, combo.l2
-    );
-    const auc = computeAUC(rawRes.oofPreds, rawRes.oofActuals);
-    const plattRes = evaluatePlattNestedCV(
-      activePeersRaw, activePeerY,
-      wfTrainActive.map(i => i.p), wfTrainActive.map(i => i.y),
-      wfTestActive.map(i => i.p), wfTestActive.map(i => i.y),
-      asOf, combo.set, combo.l2
-    );
-    return {
-      set: combo.set,
-      l2: combo.l2,
-      nested_cv_brier: plattRes.cv_brier,
-      nested_wf_brier: plattRes.wf_brier,
-      auc: round4(auc),
-      calibration_error: plattRes.calibration_error
-    };
-  });
-
-  const qualifyingFeatureL2s = evaluatedFeatureL2s.filter(e =>
-    e.nested_cv_brier < 0.1958 &&
-    e.nested_wf_brier < 0.2255 &&
-    e.auc >= 0.7682 &&
-    e.calibration_error <= 0.0146
-  );
-
-  let adoptedFeatureL2Item: typeof evaluatedFeatureL2s[number] | null = null;
-  if (qualifyingFeatureL2s.length > 0) {
-    qualifyingFeatureL2s.sort((a, b) => (a.nested_cv_brier + a.nested_wf_brier) - (b.nested_cv_brier + b.nested_wf_brier));
-    adoptedFeatureL2Item = qualifyingFeatureL2s[0]!;
-  }
-
-  let adoptedFeatureL2: number | null = null;
-  if (adoptedFeatureL2Item) {
-    activeBestSetIndex = adoptedFeatureL2Item.set;
-    adoptedFeatureL2 = adoptedFeatureL2Item.l2;
-  }
-
-  for (const item of evaluatedFeatureL2s) {
-    let status = 'tested-not-kept';
-    if (adoptedFeatureL2Item && adoptedFeatureL2Item.set === item.set && adoptedFeatureL2Item.l2 === item.l2) {
-      status = 'adopted';
-    }
-    oddsFeatureL2Results.push({
-      set: item.set,
-      l2: item.l2,
       nested_cv_brier: item.nested_cv_brier,
       nested_wf_brier: item.nested_wf_brier,
       auc: item.auc,
@@ -2006,7 +1927,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
-  const activeL2 = adoptedFeatureL2 !== null ? adoptedFeatureL2 : (adoptedL2Item ? adoptedL2Item.l2 : 0.03);
+  const activeL2 = adoptedL2Item ? adoptedL2Item.l2 : 0.03;
   const fullXActive = extractFeaturesForPeers(activePeersRaw, activePeersRaw, activePeerY, asOf, activeBestSetIndex);
   activeBestModel = trainLogisticRegression(fullXActive, activePeerY, 2000, 0.1, activeL2);
 
@@ -2323,8 +2244,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_cv_auc: oddsCvAuc,
       robust_dropped: fittedValue.robustDropped,
       peer_sets: peerSetsSummary,
-      odds_feature_ladder: oddsFeatureResults,
-      odds_feature_l2_ladder: oddsFeatureL2Results,
+      odds_interaction_ladder: oddsInteractionResults,
       odds_l2_ladder: oddsL2Results,
       miss_segments: missSegments,
       value_k_ladder: valueKLadder,
